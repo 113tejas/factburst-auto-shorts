@@ -2,7 +2,6 @@
 import os
 import json
 import sys
-
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
@@ -10,7 +9,6 @@ from googleapiclient.http import MediaFileUpload
 
 # YouTube authentication
 auth_data = json.loads(os.environ["YOUTUBE_AUTH_JSON"])
-
 credentials = Credentials.from_authorized_user_info(
     auth_data,
     scopes=["https://www.googleapis.com/auth/youtube.upload"]
@@ -29,7 +27,6 @@ if not os.path.isfile(video_file):
 
 # Video details
 title = os.getenv("VIDEO_TITLE", "Amazing Telugu Facts #Shorts")
-
 description = os.getenv(
     "VIDEO_DESCRIPTION",
     "Discover interesting facts with FactBurst Daily!\n"
@@ -46,7 +43,7 @@ request = youtube.videos().insert(
             "categoryId": "27"
         },
         "status": {
-            "privacyStatus": "private",
+            "privacyStatus": "public",
             "selfDeclaredMadeForKids": False
         }
     },
@@ -56,6 +53,10 @@ request = youtube.videos().insert(
         resumable=True
     )
 )
+
+response = request.execute()
+print("Video uploaded successfully!")
+print("https://www.youtube.com/watch?v=" + response["id"])
 
 response = request.execute()
 
