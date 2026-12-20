@@ -1,484 +1,670 @@
 import asyncio
 import json
-import io
-import re
-import html
+import math
+import random
 import subprocess
 import urllib.request
+import urllib.parse
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlencode
-from functools import lru_cache
+from io import BytesIO
 
 import edge_tts
-from PIL import Image, ImageDraw, ImageFont, ImageOps, features
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 VOICE = "te-IN-MohanNeural"
+FPS = 12
+
+IST = timezone(timedelta(hours=5, minutes=30))
+TODAY = datetime.now(IST).date()
+
 HISTORY = Path("topic_history.json")
 
-TELUGU = "/usr/share/fonts/truetype/noto/NotoSansTelugu-Regular.ttf"
-ENGLISH = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+TELUGU_FONT = (
+    "/usr/share/fonts/truetype/noto/"
+    "NotoSansTelugu-Regular.ttf"
+)
 
+ENGLISH_FONT = (
+    "/usr/share/fonts/truetype/dejavu/"
+    "DejaVuSans.ttf"
+)
 
-def get_script():
-    paths = [Path("input_script.json")]
-    paths += sorted(Path("backup_scripts").glob("*.json"))
-
-    for path in paths:
-        if not path.exists():
-            continue
-
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-
-        for key in ["topic", "title", "description", "short", "long"]:
-            if key not in data:
-                raise ValueError(f"Missing field: {key}")
-
-        for scene in data["short"] + data["long"]:
-            for key in ["title", "narration", "visual_query"]:
-                if not scene.get(key):
-                    raise ValueError(f"Missing scene field: {key}")
-
-        print("Using local script:", path, flush=True)
-        return data
-
-    raise RuntimeError("No input_script.json or backup scripts found.")
-
-
-def download(url):
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "FactBurstDaily/1.0 EducationalVideo"
-        }
-    )
-
-    with urllib.request.urlopen(req, timeout=45) as response:
-        return response.read()
-
-
-def clean(value):
-    return html.unescape(
-        re.sub(r"<[^>]*>", "", value or "")
-    ).strip()
-
-
-@lru_cache(maxsize=32)
-def find_image(query, topic):
-    allowed = {
-        "CC0",
-        "Public domain",
-        "CC BY 4.0",
-        "CC BY 3.0",
-        "CC BY 2.0"
+TOPICS = [
+    {
+        "topic": "Sunflower",
+        "name": "Sunflower",
+        "hook": "Sunflower నిజంగా సూర్యుడిని follow అవుతుందా?",
+        "facts": [
+            "చిన్న sunflower మొక్కలు సూర్యుడి direction వైపు తిరుగుతాయి.",
+            "ఈ movement ని heliotropism అంటారు.",
+            "ఉదయం తూర్పు వైపు నుంచి వాటి movement మొదలవుతుంది.",
+            "సాయంత్రానికి అవి పడమర వైపు తిరుగుతాయి.",
+            "రాత్రి సమయంలో తిరిగి తూర్పు వైపు వస్తాయి.",
+            "మొక్కలో రెండు వైపులా growth వేర్వేరుగా జరగడం ఇందుకు కారణం.",
+            "పెద్దయిన sunflower పువ్వులు సాధారణంగా తూర్పు వైపు ఉంటాయి.",
+            "ఉదయం sunlight వల్ల పువ్వులు త్వరగా వెచ్చబడతాయి.",
+            "ఈ warmth కొన్ని pollinators ని ఆకర్షించడంలో సహాయపడుతుంది.",
+            "మొక్కలకు కూడా internal biological clock ఉంటుంది."
+        ]
+    },
+    {
+        "topic": "Moon",
+        "name": "Moon",
+        "hook": "చందమామ మనతో పాటు ఎందుకు వస్తున్నట్టు కనిపిస్తుంది?",
+        "facts": [
+            "మనం ప్రయాణిస్తున్నప్పుడు Moon కూడా మనతో వస్తున్నట్టు అనిపిస్తుంది.",
+            "దీనికి కారణం చంద్రుడు మనకు చాలా దూరంగా ఉండటమే.",
+            "దగ్గరలో ఉన్న చెట్లు వేగంగా వెనక్కి వెళ్తున్నట్టు కనిపిస్తాయి.",
+            "దూరంగా ఉన్న వస్తువుల direction చాలా తక్కువగా మారుతుంది.",
+            "ఈ visual effect ని motion parallax అంటారు.",
+            "చంద్రుడికి సొంతంగా వెలుగు ఉండదు.",
+            "సూర్యుడి కాంతిని reflect చేయడం వల్ల మనకు కనిపిస్తాడు.",
+            "చంద్రుడి ఆకారం మారుతున్నట్టు కనిపించడాన్ని phases అంటారు.",
+            "Moon మీద మన భూమితో పోలిస్తే gravity చాలా తక్కువ.",
+            "మనకు కనిపించే చంద్రుడి వైపు దాదాపు ఎప్పుడూ ఒకటే ఉంటుంది."
+        ]
+    },
+    {
+        "topic": "Honey bee",
+        "name": "Honey Bee",
+        "hook": "తేనెటీగలు dance చేసి address చెప్తాయని తెలుసా?",
+        "facts": [
+            "Honey bees ఆహారం ఎక్కడ ఉందో ఇతర తేనెటీగలకు తెలియజేస్తాయి.",
+            "దీనికోసం ప్రత్యేకమైన dance ఉపయోగిస్తాయి.",
+            "దాన్ని waggle dance అంటారు.",
+            "Dance direction ద్వారా ఆహారం ఉన్న దిశను సూచిస్తాయి.",
+            "Dance duration ద్వారా దూరం గురించి సమాచారం ఇస్తాయి.",
+            "తేనెటీగలు పూల నుంచి nectar సేకరిస్తాయి.",
+            "ఈ సమయంలో pollen ఒక పువ్వు నుంచి మరొక పువ్వుకు చేరుతుంది.",
+            "ఈ process ని pollination అంటారు.",
+            "చాలా పంటల ఉత్పత్తికి pollination ముఖ్యం.",
+            "చిన్న తేనెటీగలు మన ecosystem లో పెద్ద role పోషిస్తాయి."
+        ]
+    },
+    {
+        "topic": "Rainbow",
+        "name": "Rainbow",
+        "hook": "Rainbow చివరికి మనం నిజంగా వెళ్లగలమా?",
+        "facts": [
+            "Rainbow అనేది ఆకాశంలో ఉన్న solid object కాదు.",
+            "Sunlight నీటి బిందువుల్లోకి ప్రవేశించినప్పుడు direction మారుతుంది.",
+            "ఈ process ని refraction అంటారు.",
+            "కాంతి నీటి బిందువు లోపల reflect అవుతుంది.",
+            "బయటకు వచ్చేటప్పుడు వేర్వేరు colours కనిపిస్తాయి.",
+            "అన్ని colours కలిసి మనకు rainbow లాగా కనిపిస్తాయి.",
+            "Rainbow కనిపించే position మనం ఎక్కడ ఉన్నామనే దానిపై ఆధారపడుతుంది.",
+            "మనం ముందుకు వెళ్తే కనిపించే rainbow కూడా మారుతుంది.",
+            "కొన్నిసార్లు double rainbow కూడా కనిపిస్తుంది.",
+            "సరైన పరిస్థితుల్లో పూర్తి circular rainbow చూడవచ్చు."
+        ]
+    },
+    {
+        "topic": "Saturn",
+        "name": "Saturn",
+        "hook": "ఈ planet చుట్టూ ఉన్న rings దేనితో తయారయ్యాయో తెలుసా?",
+        "facts": [
+            "Saturn మన solar system లో రెండవ అతిపెద్ద planet.",
+            "దాని చుట్టూ అందమైన rings కనిపిస్తాయి.",
+            "ఈ rings ఎక్కువగా మంచు ముక్కలతో తయారయ్యాయి.",
+            "వాటిలో కొంత rock మరియు dust కూడా ఉంటాయి.",
+            "ప్రతి చిన్న particle Saturn చుట్టూ orbit చేస్తుంది.",
+            "Saturn ఒక gas giant.",
+            "దీనిలో ఎక్కువగా hydrogen మరియు helium ఉంటాయి.",
+            "Saturn మీద ఒక రోజు భూమి మీద రోజు కంటే చాలా చిన్నది.",
+            "దాని చుట్టూ అనేక moons ఉన్నాయి.",
+            "Titan అనే పెద్ద moon కూడా Saturn చుట్టూ తిరుగుతుంది."
+        ]
     }
+]
 
-    for term in dict.fromkeys([query, topic]):
-        params = {
+def load_history():
+    if not HISTORY.exists():
+        return []
+
+    data = json.loads(HISTORY.read_text(encoding="utf-8"))
+
+    if not isinstance(data, list):
+        raise ValueError("Invalid topic_history.json")
+
+    return data
+
+
+def choose_topic(history):
+    used = {str(x).lower() for x in history}
+
+    available = [
+        item for item in TOPICS
+        if item["topic"].lower() not in used
+    ]
+
+    if not available:
+        raise RuntimeError(
+            "All built-in topics have been used. "
+            "Stopping to prevent duplicate videos."
+        )
+
+    return random.Random(TODAY.toordinal()).choice(available)
+
+
+def get_image(topic):
+    try:
+        params = urllib.parse.urlencode({
             "action": "query",
             "format": "json",
-            "generator": "search",
-            "gsrsearch": term + " filetype:bitmap",
-            "gsrnamespace": 6,
-            "gsrlimit": 20,
-            "prop": "imageinfo",
-            "iiprop": "url|extmetadata",
-            "iiurlwidth": 1280
+            "prop": "pageimages",
+            "piprop": "original",
+            "pilicense": "free",
+            "redirects": 1,
+            "titles": topic
+        })
+
+        url = "https://en.wikipedia.org/w/api.php?" + params
+
+        headers = {
+            "User-Agent": (
+                "FactBurstDaily/1.0 "
+                "(https://github.com/113tejas/factburst-auto-shorts)"
+            )
         }
 
-        url = (
+        request = urllib.request.Request(url, headers=headers)
+
+        with urllib.request.urlopen(request, timeout=20) as response:
+            data = json.load(response)
+
+        page = next(iter(data["query"]["pages"].values()))
+        image_url = page["original"]["source"]
+
+        filename = urllib.parse.unquote(
+            image_url.split("/")[-1]
+        )
+
+        license_params = urllib.parse.urlencode({
+            "action": "query",
+            "format": "json",
+            "prop": "imageinfo",
+            "iiprop": "extmetadata",
+            "titles": "File:" + filename
+        })
+
+        license_url = (
             "https://commons.wikimedia.org/w/api.php?"
-            + urlencode(params)
+            + license_params
         )
 
-        try:
-            data = json.loads(download(url))
-        except Exception as error:
-            print("Image search failed:", error)
-            continue
-
-        pages = data.get("query", {}).get("pages", {})
-
-        for page in pages.values():
-            try:
-                info = page["imageinfo"][0]
-                meta = info.get("extmetadata", {})
-
-                license_name = clean(
-                    meta.get("LicenseShortName", {}).get("value")
-                )
-
-                if license_name not in allowed:
-                    continue
-
-                label = page["title"] + " " + clean(
-                    meta.get("ImageDescription", {}).get("value")
-                )
-
-                if topic.casefold() not in label.casefold():
-                    continue
-
-                photo = Image.open(
-                    io.BytesIO(
-                        download(info.get("thumburl") or info["url"])
-                    )
-                )
-
-                photo = ImageOps.exif_transpose(photo).convert("RGB")
-
-                artist = clean(
-                    meta.get("Artist", {}).get("value")
-                )
-
-                if license_name.startswith("CC BY") and not artist:
-                    continue
-
-                credit = (
-                    page["title"] + " | "
-                    + (artist or "Unknown") + " | "
-                    + license_name + " | "
-                    + meta.get("LicenseUrl", {}).get("value", "")
-                    + " | " + info["descriptionurl"]
-                )
-
-                return photo, credit
-
-            except Exception:
-                continue
-
-    raise RuntimeError("No suitable licensed image: " + query)
-
-
-@lru_cache(maxsize=128)
-def font(path, size):
-    return ImageFont.truetype(path, size)
-
-
-def runs(text, size):
-    parts = re.findall(
-        r"[\u0C00-\u0C7F\u200C\u200D]+|"
-        r"[^\u0C00-\u0C7F\u200C\u200D]+",
-        text
-    )
-
-    for part in parts:
-        telugu = bool(re.search(r"[\u0C00-\u0C7F]", part))
-        yield part, font(TELUGU if telugu else ENGLISH, size)
-
-
-def width(draw, text, size):
-    return sum(
-        draw.textlength(part, font=f)
-        for part, f in runs(text, size)
-    )
-
-
-def draw_text(draw, text, w, y, height, size):
-    for size in range(size, 11, -1):
-        lines = []
-
-        for word in text.split():
-            if lines and width(
-                draw, lines[-1] + " " + word, size
-            ) <= w - 80:
-                lines[-1] += " " + word
-            else:
-                lines.append(word)
-
-        line_height = int(size * 1.65)
-
-        if len(lines) * line_height > height:
-            continue
-
-        if any(width(draw, line, size) > w - 60 for line in lines):
-            continue
-
-        y += (height - len(lines) * line_height) // 2
-
-        for line in lines:
-            x = (w - width(draw, line, size)) / 2
-
-            for part, f in runs(line, size):
-                draw.text(
-                    (x, y + size),
-                    part,
-                    font=f,
-                    fill="white",
-                    anchor="ls"
-                )
-                x += draw.textlength(part, font=f)
-
-            y += line_height
-
-        return
-
-    raise ValueError("Caption too long")
-
-
-def frame(w, h, title, caption, photo):
-    image = Image.new("RGB", (w, h), "#10232E")
-    draw = ImageDraw.Draw(image)
-
-    top = int(h * 0.15)
-    bottom = int(h * 0.73)
-
-    fitted = ImageOps.contain(
-        photo,
-        (w - 30, bottom - top - 20)
-    )
-
-    image.paste(
-        fitted,
-        (
-            (w - fitted.width) // 2,
-            top + (bottom - top - fitted.height) // 2
+        request = urllib.request.Request(
+            license_url, headers=headers
         )
-    )
 
-    draw.rounded_rectangle(
-        (15, 8, w - 15, top - 4),
-        radius=15,
-        fill="#173D45"
-    )
+        with urllib.request.urlopen(request, timeout=20) as response:
+            license_data = json.load(response)
 
-    draw_text(draw, title, w, 8, top - 16, 38)
+        info = next(
+            iter(license_data["query"]["pages"].values())
+        )
 
-    draw.rounded_rectangle(
-        (15, bottom, w - 15, int(h * 0.93)),
-        radius=15,
-        fill="#173D45"
-    )
+        metadata = info["imageinfo"][0]["extmetadata"]
 
-    draw_text(
-        draw,
-        caption,
-        w,
-        bottom + 8,
-        int(h * 0.20) - 16,
-        34
-    )
+        license_name = metadata.get(
+            "LicenseShortName", {}
+        ).get("value", "").lower()
 
-    draw.text(
-        (w // 2, int(h * 0.96)),
-        "FACTBURST DAILY",
-        font=font(ENGLISH, 18),
-        fill="white",
-        anchor="mm"
-    )
+        if license_name not in (
+            "public domain",
+            "cc0",
+            "cc0 1.0"
+        ):
+            return None
 
-    return image
+        request = urllib.request.Request(
+            image_url, headers=headers
+        )
+
+        with urllib.request.urlopen(request, timeout=25) as response:
+            raw = response.read(15000000)
+
+        return Image.open(BytesIO(raw)).convert("RGB")
+
+    except Exception as error:
+        print("Image fallback:", type(error).__name__)
+        return None
 
 
 def run(*args):
     subprocess.run(args, check=True)
 
 
-def duration(path):
-    return float(
-        subprocess.check_output([
-            "ffprobe",
-            "-v", "error",
-            "-show_entries", "format=duration",
-            "-of", "csv=p=0",
-            str(path)
-        ])
+def duration(filename):
+    result = subprocess.check_output([
+        "ffprobe", "-v", "error",
+        "-show_entries", "format=duration",
+        "-of", "csv=p=0", filename
+    ])
+
+    return float(result.decode().strip())
+
+
+def font_for(word, size):
+    telugu = any(
+        "\u0c00" <= ch <= "\u0c7f"
+        for ch in word
     )
 
+    path = TELUGU_FONT if telugu else ENGLISH_FONT
+    return ImageFont.truetype(path, size)
 
-async def make_voice(text, output):
-    for attempt in range(3):
+
+def draw_text(draw, value, width, top, height, size):
+    words = value.split()
+
+    for current_size in range(size, 13, -2):
+        lines = []
+        line = []
+        line_width = 0
+        gap = current_size * 0.30
+
+        for word in words:
+            font = font_for(word, current_size)
+            length = draw.textlength(word, font=font)
+
+            if line and line_width + gap + length > width - 110:
+                lines.append(line)
+                line = []
+                line_width = 0
+
+            line.append((word, font, length))
+            line_width += length + gap
+
+        if line:
+            lines.append(line)
+
+        spacing = int(current_size * 1.7)
+
+        if len(lines) * spacing > height:
+            continue
+
+        if any(
+            length > width - 110
+            for line in lines
+            for _, _, length in line
+        ):
+            continue
+
+        y = top + (height - len(lines) * spacing) // 2
+
+        for line in lines:
+            length = sum(item[2] for item in line)
+            length += gap * (len(line) - 1)
+
+            x = (width - length) / 2
+
+            for word, font, word_width in line:
+                draw.text(
+                    (x, y + spacing * 0.73),
+                    word,
+                    font=font,
+                    anchor="ls",
+                    fill="white"
+                )
+
+                x += word_width + gap
+
+            y += spacing
+
+        return
+
+    raise ValueError("Text too long")
+
+
+def illustration(draw, topic, x, y, t):
+    yellow = "#FFD166"
+
+    if topic == "Sunflower":
+        draw.line(
+            (x, y, x, y + 145),
+            fill="#46A758",
+            width=16
+        )
+
+        for j in range(14):
+            angle = j * math.tau / 14 + math.sin(t) * 0.06
+            px = x + 85 * math.cos(angle)
+            py = y + 85 * math.sin(angle)
+
+            draw.ellipse(
+                (px-28, py-28, px+28, py+28),
+                fill=yellow
+            )
+
+        draw.ellipse(
+            (x-65, y-65, x+65, y+65),
+            fill="#7F4F24"
+        )
+
+    elif topic == "Rainbow":
+        colors = [
+            "#EF476F", "#FF8C42", "#FFD166",
+            "#06D6A0", "#118AB2", "#735CDD"
+        ]
+
+        for i, color in enumerate(colors):
+            radius = 205 - i * 24
+            draw.arc(
+                (x-radius, y-radius+80,
+                 x+radius, y+radius+80),
+                180, 360, fill=color, width=25
+            )
+
+    elif topic == "Honey bee":
+        y += int(math.sin(t * 4) * 22)
+
+        for side in (-1, 1):
+            draw.ellipse(
+                (x + side*50 - 45, y-95,
+                 x + side*50 + 45, y),
+                fill="#D9F6FF"
+            )
+
+        draw.ellipse(
+            (x-115, y-60, x+115, y+65),
+            fill=yellow
+        )
+
+        for j in (-55, -5, 45):
+            draw.line(
+                (x+j, y-48, x+j, y+52),
+                fill="#302B27", width=19
+            )
+
+        draw.ellipse(
+            (x+80, y-30, x+98, y-12),
+            fill="black"
+        )
+
+    elif topic == "Saturn":
+        draw.ellipse(
+            (x-112, y-112, x+112, y+112),
+            fill="#E9B872"
+        )
+
+        draw.ellipse(
+            (x-205, y-42, x+205, y+42),
+            outline="#FFE1A8", width=18
+        )
+
+    else:
+        draw.ellipse(
+            (x-125, y-125, x+125, y+125),
+            fill="#E2E8F0"
+        )
+
+        for dx, dy, r in [
+            (-45, -35, 24),
+            (35, 50, 30),
+            (55, -48, 17)
+        ]:
+            draw.ellipse(
+                (x+dx-r, y+dy-r,
+                 x+dx+r, y+dy+r),
+                fill="#ADB5BD"
+            )
+
+
+def frame(item, caption, photo, w, h, t, index):
+    image = Image.new("RGB", (w, h), "#10243B")
+    draw = ImageDraw.Draw(image)
+
+    for j in range(28):
+        x = int((j * 137 + t * 12) % w)
+        y = int((j * 79) % h)
+        draw.ellipse(
+            (x-2, y-2, x+2, y+2),
+            fill="#40627A"
+        )
+
+    draw.rounded_rectangle(
+        (24, 25, w-24, int(h*0.19)),
+        radius=22,
+        fill="#164863"
+    )
+
+    draw_text(
+        draw,
+        item["hook"] if index == 0 else item["name"],
+        w, 32, int(h*0.19)-40, 39
+    )
+
+    top = int(h * 0.22)
+    bottom = int(h * 0.69)
+
+    if photo is not None:
+        box_width = w - 80
+        box_height = bottom - top
+
+        zoom = 1 + 0.025 * math.sin(t)
+
+        pw = max(box_width, int(box_width * zoom))
+        ph = max(box_height, int(box_height * zoom))
+
+        resized = ImageOps.fit(photo, (pw, ph))
+
+        left = (pw - box_width) // 2
+        upper = (ph - box_height) // 2
+
+        resized = resized.crop((
+            left, upper,
+            left + box_width,
+            upper + box_height
+        ))
+
+        image.paste(resized, (40, top))
+
+    else:
+        illustration(
+            draw, item["topic"],
+            w//2, (top+bottom)//2, t
+        )
+
+    draw.rounded_rectangle(
+        (25, int(h*0.72), w-25, int(h*0.94)),
+        radius=24,
+        fill="#164863"
+    )
+
+    draw_text(
+        draw, caption, w,
+        int(h*0.72)+5,
+        int(h*0.22)-10, 35
+    )
+
+    draw.text(
+        (w//2, int(h*0.97)),
+        "FACTBURST DAILY",
+        font=ImageFont.truetype(ENGLISH_FONT, 20),
+        fill="#FFD166",
+        anchor="mm"
+    )
+
+    return image
+
+
+async def create_voice(text, filename):
+    for attempt in range(4):
         try:
-            await edge_tts.Communicate(
-                text,
-                VOICE,
-                rate="-5%"
-            ).save(str(output))
+            await asyncio.wait_for(
+                edge_tts.Communicate(
+                    text, VOICE, rate="-5%"
+                ).save(filename),
+                timeout=90
+            )
 
-            if Path(output).stat().st_size == 0:
-                raise RuntimeError("Empty audio")
+            if Path(filename).stat().st_size > 1000:
+                return
 
-            return
+        except Exception as error:
+            print("Voice retry:", type(error).__name__)
 
-        except Exception:
-            if attempt == 2:
-                raise
+        await asyncio.sleep(3 * (attempt + 1))
 
-            await asyncio.sleep(5)
+    raise RuntimeError("Voice generation failed")
 
 
-async def render(scenes, output, w, h, prefix, topic, credits):
-    folder = Path(prefix + "_work")
-    folder.mkdir(exist_ok=True)
+async def render(item, scenes, photo, kind, w, h):
+    files = []
 
-    videos = []
-
-    for i, scene in enumerate(scenes):
+    for index, narration in enumerate(scenes):
         print(
-            f"Rendering {prefix} scene {i + 1}",
+            f"{kind} scene {index+1}/{len(scenes)}",
             flush=True
         )
 
-        photo, credit = find_image(
-            scene["visual_query"],
-            topic
-        )
+        audio = f"{kind}_{index}.mp3"
+        video = f"{kind}_{index}.mp4"
 
-        credits.add(credit)
+        await create_voice(narration, audio)
 
-        audio = folder / f"scene_{i}.mp3"
+        voice_seconds = duration(audio)
+        seconds = voice_seconds + 0.35
 
-        await make_voice(scene["narration"], audio)
+        words = narration.split()
 
-        seconds = duration(audio)
-        words = scene["narration"].split()
-
-        chunks = [
-            words[j:j + 8]
-            for j in range(0, len(words), 8)
+        captions = [
+            " ".join(words[j:j+7])
+            for j in range(0, len(words), 7)
         ]
 
-        listing = folder / f"frames_{i}.txt"
-        entries = []
-
-        for j, chunk in enumerate(chunks):
-            name = f"frame_{i}_{j}.png"
-
-            frame(
-                w,
-                h,
-                scene["title"],
-                " ".join(chunk),
-                photo
-            ).save(folder / name)
-
-            length = seconds * len(chunk) / len(words)
-
-            entries.append(f"file '{name}'")
-            entries.append(f"duration {length:.6f}")
-
-        entries.append(f"file '{name}'")
-
-        listing.write_text(
-            "\n".join(entries),
-            encoding="utf-8"
-        )
-
-        video = folder / f"scene_{i}.mp4"
-
-        run(
-            "ffmpeg",
-            "-y",
-            "-loglevel", "error",
-            "-f", "concat",
-            "-safe", "0",
-            "-i", str(listing),
-            "-i", str(audio),
-            "-vf", "fps=24",
+        process = subprocess.Popen([
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-f", "rawvideo",
+            "-pixel_format", "rgb24",
+            "-video_size", f"{w}x{h}",
+            "-framerate", str(FPS),
+            "-i", "-",
+            "-i", audio,
+            "-af", "apad",
+            "-t", str(seconds),
             "-c:v", "libx264",
             "-preset", "veryfast",
             "-pix_fmt", "yuv420p",
             "-c:a", "aac",
             "-ar", "44100",
             "-ac", "2",
-            "-t", str(seconds),
-            str(video)
-        )
+            video
+        ], stdin=subprocess.PIPE)
 
-        videos.append(video.name)
+        try:
+            for n in range(math.ceil(seconds * FPS)):
+                t = n / FPS
 
-    concat = folder / "videos.txt"
+                part = min(
+                    len(captions)-1,
+                    int(t / voice_seconds * len(words)) // 7
+                )
 
-    concat.write_text(
-        "\n".join(f"file '{v}'" for v in videos),
+                if n % 3 == 0:
+                    picture = frame(
+                        item, captions[part],
+                        photo, w, h, t, index
+                    ).tobytes()
+
+                process.stdin.write(picture)
+
+        finally:
+            process.stdin.close()
+            result = process.wait()
+
+        if result != 0:
+            raise RuntimeError("Video rendering failed")
+
+        files.append(video)
+
+    listing = Path(f"{kind}_list.txt")
+
+    listing.write_text(
+        "\n".join(f"file '{f}'" for f in files),
         encoding="utf-8"
     )
 
     run(
-        "ffmpeg",
-        "-y",
-        "-loglevel", "error",
-        "-f", "concat",
-        "-safe", "0",
-        "-i", str(concat),
+        "ffmpeg", "-y", "-loglevel", "error",
+        "-f", "concat", "-safe", "0",
+        "-i", str(listing),
         "-c", "copy",
         "-movflags", "+faststart",
-        output
+        f"{kind}.mp4"
     )
-
-    print("Created:", output, flush=True)
-
-
-def font_test():
-    if not features.check("raqm"):
-        raise RuntimeError("Pillow RAQM support missing")
-
-    photo = Image.new("RGB", (400, 400), "#173D45")
-
-    for w, h, name in [
-        (720, 1280, "font_test_short.png"),
-        (1280, 720, "font_test_long.png")
-    ]:
-        frame(
-            w,
-            h,
-            "Amazing చేప",
-            "Light refraction వల్ల target వేరే చోట కనిపిస్తుంది",
-            photo
-        ).save(name)
-
-    print("Font test passed", flush=True)
 
 
 async def main():
-    font_test()
+    history = load_history()
+    item = choose_topic(history)
 
-    data = get_script()
-    credits = set()
+    print("Selected topic:", item["topic"], flush=True)
+
+    photo = get_image(item["topic"])
+
+    if photo is not None:
+        photo.thumbnail((1600, 1600))
+
+    subscribe = (
+        "ఇలాంటి interesting facts కోసం "
+        "FactBurst Daily ని subscribe చేసుకోండి."
+    )
+
+    facts = item["facts"]
+
+    short_scenes = [
+        item["hook"],
+        facts[0],
+        facts[1],
+        facts[2],
+        subscribe
+    ]
+
+    long_scenes = [
+        item["hook"],
+        "దీని వెనుక ఉన్న interesting science ఏంటో తెలుసుకుందాం.",
+        *facts,
+        subscribe
+    ]
 
     await render(
-        data["short"],
-        "short.mp4",
-        720,
-        1280,
-        "short",
-        data["topic"],
-        credits
+        item, short_scenes, photo,
+        "short", 720, 1280
     )
 
     await render(
-        data["long"],
-        "long.mp4",
-        1280,
-        720,
-        "long",
-        data["topic"],
-        credits
+        item, long_scenes, photo,
+        "long", 1280, 720
     )
 
-    description = data["description"].split(
-        "\n\nVisual credits:", 1
-    )[0]
-
-    data["description"] = (
-        description
-        + "\n\nVisual credits:\n"
-        + "\n".join(sorted(credits))
-    )
-
-    if len(data["description"].encode("utf-8")) > 4900:
-        raise RuntimeError("Description exceeds YouTube limit")
+    metadata = {
+        "topic": item["topic"],
+        "title": item["hook"][:85],
+        "description": (
+            item["hook"]
+            + "\n\nLearn something new with FactBurst Daily!"
+            + "\n#TeluguFacts #FactBurstDaily #Science"
+        )
+    }
 
     Path("video_metadata.json").write_text(
-        json.dumps(data, ensure_ascii=False, indent=2),
+        json.dumps(metadata, ensure_ascii=False, indent=2),
         encoding="utf-8"
     )
 
-    print("Both videos generated successfully", flush=True)
+    HISTORY.write_text(
+        json.dumps(
+            history + [item["topic"]],
+            ensure_ascii=False,
+            indent=2
+        ),
+        encoding="utf-8"
+    )
+
+    print("Both videos generated successfully!")
 
 
 if __name__ == "__main__":
-    import sys
-
-    if "--font-test" in sys.argv:
-        font_test()
-    else:
-        asyncio.run(main())
+    asyncio.run(main())
