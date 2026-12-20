@@ -1,0 +1,11 @@
+name: FactBurst Automation Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Test Automation
+        run: echo "FactBurst Automation is working!"
