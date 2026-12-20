@@ -27,6 +27,9 @@ BASE = "https://generativelanguage.googleapis.com/v1beta"
 KEY = os.environ["GEMINI_API_KEY"].strip()
 
 FONT = "/usr/share/fonts/truetype/noto/NotoSansTelugu-Regular.ttf"
+LATIN_FONT = "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"
+if not Path(LATIN_FONT).is_file():
+    LATIN_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
 HISTORY = Path("topic_history.json")
 
@@ -520,66 +523,51 @@ def find_visual(query, topic):
     )
 
 
+@lru_cache(maxsize=128)
+def caption_font(path, size):
+    return ImageFont.truetype(path, size)
+
+
+def caption_runs(s, size):
+    # Keep Telugu syllables together for RAQM shaping.
+    for part in re.findall(r"[\\u0C00-\\u0C7F\\u200C\\u200D]+|[^\\u0C00-\\u0C7F\\u200C\\u200D]+", s):
+        telugu = bool(re.search(r"[\\u0C00-\\u0C7F]", part))
+        yield part, caption_font(FONT if telugu else LATIN_FONT, size), "te" if telugu else "en"
+
+
+def caption_width(d, s, size):
+    return sum(d.textlength(part, font=f, language=lang)
+               for part, f, lang in caption_runs(s, size))
+
+
+def caption_box(d, s, size):
+    boxes = [d.textbbox((0, 0), part, font=f, language=lang, anchor="ls")
+             for part, f, lang in caption_runs(s, size)]
+    return (min((b[1] for b in boxes), default=0),
+            max((b[3] for b in boxes), default=0))
+
+
 def text(d, s, w, y, size, space):
-
     for z in range(size, 11, -1):
-
-        f = ImageFont.truetype(FONT, z)
         lines = []
-
         for word in s.split():
-
-            if (
-                lines
-                and d.textlength(
-                    lines[-1] + " " + word,
-                    font=f,
-                    language="te"
-                ) <= w - 100
-            ):
+            if lines and caption_width(d, lines[-1] + " " + word, z) <= w - 100:
                 lines[-1] += " " + word
-
             else:
                 lines.append(word)
-
-        boxes = [
-            d.textbbox(
-                (0, 0),
-                line,
-                font=f,
-                language="te"
-            )
-            for line in lines
-        ]
-
-        total = sum(
-            b[3] - b[1] + 9 for b in boxes
-        )
-
-        if total <= space and all(
-            b[2] - b[0] <= w - 80
-            for b in boxes
-        ):
-
+        boxes = [caption_box(d, line, z) for line in lines]
+        widths = [caption_width(d, line, z) for line in lines]
+        total = sum(bottom - top + 9 for top, bottom in boxes)
+        if total <= space and all(width <= w - 80 for width in widths):
             y += (space - total) // 2
-
-            for line, b in zip(lines, boxes):
-
-                d.text(
-                    (
-                        (w - b[2] - b[0]) // 2,
-                        y - b[1]
-                    ),
-                    line,
-                    font=f,
-                    fill="white",
-                    language="te"
-                )
-
-                y += b[3] - b[1] + 9
-
+            for line, (top, bottom), width in zip(lines, boxes, widths):
+                x = (w - width) / 2
+                for part, f, lang in caption_runs(line, z):
+                    d.text((x, y - top), part, font=f, fill="white",
+                           language=lang, anchor="ls")
+                    x += d.textlength(part, font=f, language=lang)
+                y += bottom - top + 9
             return
-
     raise ValueError("Caption too long")
 
 
@@ -658,7 +646,7 @@ def picture(
         int(h * 0.20) - 12
     )
 
-    f = ImageFont.truetype(FONT, 15)
+    f = caption_font(LATIN_FONT, 15)
 
     d.text(
         (w // 2, int(h * 0.96)),
