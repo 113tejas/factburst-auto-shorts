@@ -36,5 +36,5 @@ jobs:
 
       - name: Upload video to YouTube
         env:
-          YOUTUBE_AUTH_JSON: ${{ secrets.YOUTUBE_AUTH_JSON }}
+          YOUTUBE_AUTH_JSON: ${{ secrets.YOUTUBE_OAUTH_JSON }}
         run: .venv/bin/python upload_youtube.py short.mp4
