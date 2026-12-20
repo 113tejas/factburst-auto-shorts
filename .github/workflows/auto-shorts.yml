@@ -1,11 +1,26 @@
-name: FactBurst Automation Test
+name: FactBurst Video Automation
 
 on:
   workflow_dispatch:
 
 jobs:
-  test:
+  generate-video:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Test Automation
-        run: echo "FactBurst Automation is working!"
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+
+      - name: Generate video
+        run: python3 generate_video.py
+
+      - name: Save generated video
+        uses: actions/upload-artifact@v4
+        with:
+          name: FactBurst-Short
+          path: short.mp4
