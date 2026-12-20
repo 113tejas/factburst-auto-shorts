@@ -214,7 +214,7 @@ def choose_topic(history):
                 return item
 
             except Exception as error:
-                print("Content generation retry:", type(error).__name__)
+                print("Content generation retry:", type(error).__name__, getattr(error, "code", "Unknown"), flush=True)
                 time.sleep(5 * (attempt + 1))
 
     available = [
