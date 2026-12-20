@@ -12,7 +12,7 @@ from io import BytesIO
 import edge_tts
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-VOICE = "te-IN-MohanNeural"
+VOICE = "te-IN-ShrutiNeural"
 FPS = 12
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -165,7 +165,11 @@ def choose_topic(history):
         "Hook must be a natural, engaging Telugu question. "
         "Facts must contain 12 accurate, distinct sentences "
         "in conversational Telugu mixed with English. "
-        "Avoid awkward translations and unverified claims."
+        "Avoid awkward translations and unverified claims. "
+        "Write like a friendly Telugu YouTube storyteller speaking to a friend. "
+        "Use short natural spoken sentences, commas for breathing pauses, "
+        "and familiar Telugu words. Use English only where it sounds natural. "
+        "Connect successive facts naturally without repeating introductions."
     )
 
     payload = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7}}
@@ -540,7 +544,7 @@ async def create_voice(text, filename):
         try:
             await asyncio.wait_for(
                 edge_tts.Communicate(
-                    text, VOICE, rate="-5%"
+                    text, VOICE, rate="+0%", pitch="+2Hz"
                 ).save(filename),
                 timeout=90
             )
@@ -571,7 +575,7 @@ async def render(item, scenes, photo, kind, w, h):
         await create_voice(narration, audio)
 
         voice_seconds = duration(audio)
-        seconds = voice_seconds + 0.35
+        seconds = voice_seconds + (0.45 if narration.rstrip().endswith("?") else 0.18)
 
         words = narration.split()
 
@@ -654,7 +658,7 @@ async def main():
         photo.thumbnail((1600, 1600))
 
     subscribe = (
-        "ఇలాంటి interesting facts కోసం "
+        "ఇలాంటి ఆసక్తికరమైన విషయాలు మరిన్ని తెలుసుకోవాలంటే, "
         "FactBurst Daily ని subscribe చేసుకోండి."
     )
 
@@ -670,7 +674,7 @@ async def main():
 
     long_scenes = [
         item["hook"],
-        "దీని వెనుక ఉన్న interesting science ఏంటో తెలుసుకుందాం.",
+        "అసలు ఇది ఎందుకు జరుగుతుందో, ఇప్పుడు తెలుసుకుందాం.",
         *facts,
         subscribe
     ]
