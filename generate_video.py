@@ -157,6 +157,8 @@ VISUAL REQUIREMENTS:
   for every scene.
 - Include the exact subject name in each query.
 - Choose visually documented subjects.
+- Set topic to the short canonical subject name, not a sentence or a description of its behavior.
+- Use simple subject names in image queries; avoid requiring rare action photographs.
 
 CONTENT REQUIREMENTS:
 
@@ -391,12 +393,21 @@ def normalize(s):
     ).strip()
 
 
+class VisualUnavailable(RuntimeError):
+    pass
+
+
 @lru_cache(maxsize=32)
 def find_visual(query, topic):
 
     print("Searching image:", query, flush=True)
 
-    for term in dict.fromkeys([query, topic]):
+    # Keep the full subject check; use shorter searches to find candidates.
+    terms = [query, topic]
+    words = query.split()
+    if len(words) > 3:
+        terms.extend([" ".join(words[:3]), " ".join(words[:2])])
+    for term in dict.fromkeys(terms):
 
         data = commons({
             "action": "query",
@@ -404,7 +415,7 @@ def find_visual(query, topic):
             "generator": "search",
             "gsrsearch": term + " filetype:bitmap",
             "gsrnamespace": 6,
-            "gsrlimit": 12,
+            "gsrlimit": 30,
             "prop": "imageinfo",
             "iiprop": "url|extmetadata|mime",
             "iiurlwidth": 1280
@@ -504,7 +515,7 @@ def find_visual(query, topic):
                     flush=True
                 )
 
-    raise RuntimeError(
+    raise VisualUnavailable(
         "No suitable licensed image found for " + query
     )
 
@@ -854,11 +865,25 @@ async def render(
 
 async def main():
 
-    c = content()
-    credits = []
-
     if category == "Women’s Health & Awareness":
         raise RuntimeError("Medical topic requires verified source integration and review before automatic publication.")
+
+    # Validate every visual before spending time rendering either video.
+    original_history = history.copy()
+    for attempt in range(3):
+        c = content()
+        try:
+            for scene in c["short"] + c["long"]:
+                find_visual(scene["visual_query"], c["topic"])
+            break
+        except VisualUnavailable as exc:
+            print(f"Topic rejected: {c['topic']}: {exc}", flush=True)
+            history.append(c["topic"])
+            find_visual.cache_clear()
+            if attempt == 2:
+                raise
+    history[:] = original_history
+    credits = []
 
     await render(
         c["short"],
