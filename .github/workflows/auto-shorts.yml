@@ -1,7 +1,10 @@
+
 name: FactBurst Video Automation
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '30 3 * * *'
 
 jobs:
   generate-video:
@@ -20,7 +23,7 @@ jobs:
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/python -m pip install edge-tts Pillow
+          .venv/bin/python -m pip install edge-tts Pillow google-api-python-client google-auth google-auth-oauthlib
 
       - name: Generate Telugu cartoon video
         run: .venv/bin/python generate_video.py
@@ -31,4 +34,7 @@ jobs:
           name: FactBurst-Short
           path: short.mp4
 
-          
+      - name: Upload video to YouTube
+        env:
+          YOUTUBE_AUTH_JSON: ${{ secrets.YOUTUBE_AUTH_JSON }}
+        run: .venv/bin/python upload_youtube.py short.mp4
