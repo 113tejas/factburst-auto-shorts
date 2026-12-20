@@ -46,7 +46,8 @@ categories = [
     "Space",
     "Geography",
     "Inventions",
-    "General facts"
+    "General facts",
+    "Women’s Health & Awareness"
 ]
 
 day = datetime.now(
@@ -127,8 +128,12 @@ LANGUAGE REQUIREMENTS:
 - Do not force English words into every sentence.
 - Use simple language understood by adults
   and children.
-- Start with an interesting hook.
-- Maintain curiosity throughout the video.
+- First scene must open immediately with a specific surprising fact or question, with no greeting or logo introduction.
+- Make the first scene title a short curiosity hook that is understandable without audio.
+- Build curiosity with a new detail in each scene; deliver the promised answer before the ending.
+- Avoid misleading clickbait, invented facts and exaggerated claims.
+- End both videos with a natural invitation to subscribe to FactBurst Daily; use the final scene title "Subscribe to FactBurst Daily".
+- For Women’s Health & Awareness, use neutral educational topics, avoid diagnosis, treatment instructions and miracle claims. Prefer established guidance from WHO, NHS, or MedlinePlus. Do not invent citations. Medical scripts require human source verification before publication.
 
 Example narration style:
 
@@ -851,6 +856,9 @@ async def main():
 
     c = content()
     credits = []
+
+    if category == "Women’s Health & Awareness":
+        raise RuntimeError("Medical topic requires verified source integration and review before automatic publication.")
 
     await render(
         c["short"],
