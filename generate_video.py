@@ -132,12 +132,27 @@ def load_history():
 
 def choose_topic(history):
     import os
-    import time
-
-    used = {str(x).strip().lower() for x in history}
-    api_key = os.environ.get("GEMINI_API_KEY", "")
-    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash-lite")
-
+    import urllib.error
+    used = {str(x).strip().casefold() for x in history}
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("Missing GEMINI_API_KEY")
+    base = "https://generativelanguage.googleapis.com/v1beta/"
+    headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
+    models = []
+    token = ""
+    while True:
+        query = urllib.parse.urlencode({"pageSize": 100, **({"pageToken": token} if token else {})})
+        with urllib.request.urlopen(urllib.request.Request(base + "models?" + query, headers=headers), timeout=30) as response:
+            page = json.load(response)
+        models.extend(page.get("models", []))
+        token = page.get("nextPageToken")
+        if not token:
+            break
+    names = [m["name"] for m in models if "generateContent" in m.get("supportedGenerationMethods", []) and "gemini" in m["name"] and "flash" in m["name"] and not any(x in m["name"] for x in ("tts", "image", "audio", "live", "robotics", "preview", "experimental", "exp-"))]
+    names.sort(key=lambda n: ("lite" not in n, n), reverse=False)
+    if not names:
+        raise RuntimeError("No compatible Gemini Flash text model found")
     prompt = (
         "Create a fresh educational topic for FactBurst Daily, "
         "a Telugu science and interesting facts YouTube channel. "
@@ -153,82 +168,30 @@ def choose_topic(history):
         "Avoid awkward translations and unverified claims."
     )
 
-    if api_key:
-        url = (
-            "https://generativelanguage.googleapis.com/"
-            f"v1beta/models/{model}:generateContent"
-        )
+    payload = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7}}
+    for model in names[:5]:
+        try:
+            print("Trying model:", model, flush=True)
+            request = urllib.request.Request(base + model + ":generateContent", data=json.dumps(payload).encode(), headers=headers, method="POST")
+            with urllib.request.urlopen(request, timeout=90) as response:
+                result = json.load(response)
+            raw = result["candidates"][0]["content"]["parts"][0]["text"]
+            item = json.loads(raw)
+            if not all(isinstance(item.get(k), str) and item[k].strip() for k in ("topic", "name", "hook")):
+                raise ValueError("Invalid topic fields")
+            if item["topic"].strip().casefold() in used:
+                raise ValueError("Duplicate topic")
+            facts = item.get("facts", [])
+            if not isinstance(facts, list) or len(facts) < 10 or not all(isinstance(f, str) and f.strip() for f in facts):
+                raise ValueError("Invalid facts")
+            print("New topic generated successfully", flush=True)
+            return item
+        except urllib.error.HTTPError as error:
+            print("Gemini HTTP error:", error.code, flush=True)
+        except Exception as error:
+            print("Gemini generation failed:", type(error).__name__, flush=True)
+    raise RuntimeError("No Gemini model generated a fresh topic; publishing stopped.")
 
-        payload = {
-            "contents": [
-                {"parts": [{"text": prompt}]}
-            ],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                "temperature": 0.7
-            }
-        }
-
-        for attempt in range(3):
-            try:
-                request = urllib.request.Request(
-                    url,
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers={
-                        "Content-Type": "application/json",
-                        "x-goog-api-key": api_key
-                    },
-                    method="POST"
-                )
-
-                with urllib.request.urlopen(
-                    request, timeout=90
-                ) as response:
-                    result = json.load(response)
-
-                raw = result["candidates"][0]["content"]["parts"][0]["text"]
-                item = json.loads(raw)
-
-                if not all(
-                    isinstance(item.get(key), str)
-                    and item[key].strip()
-                    for key in ("topic", "name", "hook")
-                ):
-                    raise ValueError("Invalid topic fields")
-
-                if item["topic"].strip().lower() in used:
-                    raise ValueError("Duplicate topic")
-
-                facts = item.get("facts", [])
-
-                if not isinstance(facts, list) or len(facts) < 10:
-                    raise ValueError("Insufficient facts")
-
-                if not all(
-                    isinstance(f, str) and f.strip()
-                    for f in facts
-                ):
-                    raise ValueError("Invalid facts")
-
-                print("New topic generated successfully")
-                return item
-
-            except Exception as error:
-                print("Content generation retry:", type(error).__name__, getattr(error, "code", "Unknown"), flush=True)
-                time.sleep(5 * (attempt + 1))
-
-    available = [
-        item for item in TOPICS
-        if item["topic"].lower() not in used
-    ]
-
-    if available:
-        print("Using backup topic")
-        return random.Random(TODAY.toordinal()).choice(available)
-
-    raise RuntimeError(
-        "Automatic content generation unavailable."
-    )
 
 def get_image(topic):
     try:
