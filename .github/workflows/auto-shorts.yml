@@ -9,10 +9,35 @@ on:
 jobs:
   generate-video:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Validate YouTube secret
+        env:
+          YOUTUBE_AUTH_JSON: ${{ secrets.YOUTUBE_OAUTH_JSON }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import json
+
+          raw = os.getenv("YOUTUBE_AUTH_JSON", "").strip()
+
+          if not raw:
+              raise SystemExit("ERROR: YouTube secret is empty")
+
+          try:
+              data = json.loads(raw)
+          except ValueError:
+              raise SystemExit("ERROR: Invalid JSON format")
+
+          required = ["client_id", "client_secret", "refresh_token"]
+
+          if not isinstance(data, dict) or not all(data.get(k) for k in required):
+              raise SystemExit("ERROR: Required OAuth credentials missing")
+
+          print("YouTube secret validation successful")
+          PY
 
       - name: Install video tools and fonts
         run: |
