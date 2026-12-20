@@ -131,21 +131,104 @@ def load_history():
 
 
 def choose_topic(history):
-    used = {str(x).lower() for x in history}
+    import os
+    import time
+
+    used = {str(x).strip().lower() for x in history}
+    api_key = os.environ.get("GEMINI_API_KEY", "")
+    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+
+    prompt = (
+        "Create a fresh educational topic for FactBurst Daily, "
+        "a Telugu science and interesting facts YouTube channel. "
+        "Avoid these previously used topics: "
+        + json.dumps(history, ensure_ascii=False)
+        + "\nReturn only JSON with these fields: "
+        "topic, name, hook, facts. "
+        "Topic must be an English Wikipedia article title. "
+        "Name must be short. "
+        "Hook must be a natural, engaging Telugu question. "
+        "Facts must contain 12 accurate, distinct sentences "
+        "in conversational Telugu mixed with English. "
+        "Avoid awkward translations and unverified claims."
+    )
+
+    if api_key:
+        url = (
+            "https://generativelanguage.googleapis.com/"
+            f"v1beta/models/{model}:generateContent"
+        )
+
+        payload = {
+            "contents": [
+                {"parts": [{"text": prompt}]}
+            ],
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "temperature": 0.7
+            }
+        }
+
+        for attempt in range(3):
+            try:
+                request = urllib.request.Request(
+                    url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": api_key
+                    },
+                    method="POST"
+                )
+
+                with urllib.request.urlopen(
+                    request, timeout=90
+                ) as response:
+                    result = json.load(response)
+
+                raw = result["candidates"][0]["content"]["parts"][0]["text"]
+                item = json.loads(raw)
+
+                if not all(
+                    isinstance(item.get(key), str)
+                    and item[key].strip()
+                    for key in ("topic", "name", "hook")
+                ):
+                    raise ValueError("Invalid topic fields")
+
+                if item["topic"].strip().lower() in used:
+                    raise ValueError("Duplicate topic")
+
+                facts = item.get("facts", [])
+
+                if not isinstance(facts, list) or len(facts) < 10:
+                    raise ValueError("Insufficient facts")
+
+                if not all(
+                    isinstance(f, str) and f.strip()
+                    for f in facts
+                ):
+                    raise ValueError("Invalid facts")
+
+                print("New topic generated successfully")
+                return item
+
+            except Exception as error:
+                print("Content generation retry:", type(error).__name__)
+                time.sleep(5 * (attempt + 1))
 
     available = [
         item for item in TOPICS
         if item["topic"].lower() not in used
     ]
 
-    if not available:
-        raise RuntimeError(
-            "All built-in topics have been used. "
-            "Stopping to prevent duplicate videos."
-        )
+    if available:
+        print("Using backup topic")
+        return random.Random(TODAY.toordinal()).choice(available)
 
-    return random.Random(TODAY.toordinal()).choice(available)
-
+    raise RuntimeError(
+        "Automatic content generation unavailable."
+    )
 
 def get_image(topic):
     try:
