@@ -1,36 +1,45 @@
+
 name: FactBurst Video Automation
+
 on:
   workflow_dispatch:
     inputs:
       publish:
         description: Upload both videos publicly after generation
         type: boolean
-        default: false
+        default: true
   schedule:
     - cron: '30 3 * * *'
+
 permissions:
   contents: write
+
 concurrency:
   group: factburst-daily
   cancel-in-progress: false
+
 jobs:
   daily:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 90
+
     env:
       TZ: Asia/Kolkata
       PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
+
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
+
       - name: Check daily publishing record
         run: |
           if [ "$PUBLISH" = true ] && [ "$(cat last_upload_day.txt 2>/dev/null || true)" = "$(date +%F)" ]; then
             echo "Already reserved today. Check YouTube Studio before retrying."
             echo "SKIP=true" >> "$GITHUB_ENV"
           fi
+
       - name: Prepare tools
         if: env.SKIP != 'true'
         run: |
@@ -38,11 +47,13 @@ jobs:
           sudo apt-get install -y ffmpeg fonts-noto-core python3-venv libraqm0
           python3 -m venv .venv
           .venv/bin/pip install edge-tts Pillow google-api-python-client google-auth
+
       - name: Create both videos
         if: env.SKIP != 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: .venv/bin/python generate_video.py
+
       - uses: actions/upload-artifact@v4
         if: env.SKIP != 'true'
         with:
@@ -52,6 +63,7 @@ jobs:
             short.mp4
             long.mp4
             video_metadata.json
+
       - name: Reserve date and record topic before uploading
         if: env.SKIP != 'true' && env.PUBLISH == 'true'
         run: |
@@ -61,34 +73,66 @@ jobs:
           git add -- topic_history.json last_upload_day.txt
           git commit -m "Record FactBurst topic and publishing date"
           git push
+
       - name: Upload both videos to YouTube
         if: env.SKIP != 'true' && env.PUBLISH == 'true'
         env:
           YOUTUBE_AUTH_JSON: ${{ secrets.YOUTUBE_OAUTH_JSON }}
         run: |
           .venv/bin/python - <<'PY'
-          import json, os
+          import json
+          import os
           from google.oauth2.credentials import Credentials
           from google.auth.transport.requests import Request
           from googleapiclient.discovery import build
           from googleapiclient.http import MediaFileUpload
-          auth = Credentials.from_authorized_user_info(json.loads(os.environ["YOUTUBE_AUTH_JSON"]))
+
+          auth = Credentials.from_authorized_user_info(
+              json.loads(os.environ["YOUTUBE_AUTH_JSON"])
+          )
           auth.refresh(Request())
-          yt = build("youtube","v3",credentials=auth)
-          data = json.load(open("video_metadata.json",encoding="utf-8"))
+
+          yt = build("youtube", "v3", credentials=auth)
+
+          with open("video_metadata.json", encoding="utf-8") as f:
+              data = json.load(f)
+
           private = []
-          for kind, suffix in [("short"," #Shorts"),("long","")]:
+
+          for kind, suffix in [("short", " #Shorts"), ("long", "")]:
               body = {
-                  "snippet":{"title":data["title"]+suffix,"description":data["description"][:1200],"categoryId":"27","defaultLanguage":"te"},
-                  "status":{"privacyStatus":"public","selfDeclaredMadeForKids":False}
+                  "snippet": {
+                      "title": data["title"][:100-len(suffix)] + suffix,
+                      "description": data["description"][:1200],
+                      "categoryId": "27",
+                      "defaultLanguage": "te"
+                  },
+                  "status": {
+                      "privacyStatus": "public",
+                      "selfDeclaredMadeForKids": False
+                  }
               }
-              result = yt.videos().insert(part="snippet,status",body=body,
-                  media_body=MediaFileUpload(kind+".mp4",mimetype="video/mp4",resumable=True)).execute()
-              visibility = result.get("status",{}).get("privacyStatus")
-              print(kind,result["id"],visibility)
+
+              result = yt.videos().insert(
+                  part="snippet,status",
+                  body=body,
+                  media_body=MediaFileUpload(
+                      kind + ".mp4",
+                      mimetype="video/mp4",
+                      resumable=True
+                  )
+              ).execute()
+
+              visibility = result.get("status", {}).get("privacyStatus")
+              print(kind, result["id"], visibility)
+
               if visibility != "public":
                   private.append(kind)
-          if private:
-              raise SystemExit("Check visibility in Studio: "+", ".join(private))
-          PY
 
+          if private:
+              raise SystemExit(
+                  "Check visibility in Studio: " + ", ".join(private)
+              )
+
+          print("Both videos uploaded successfully!")
+          PY
