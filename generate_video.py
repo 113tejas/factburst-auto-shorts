@@ -34,7 +34,7 @@ async def main():
         colors = [
             "0x142D4E", "0x245C45",
             "0x67452C", "0x423568"
-        ]import asyncio
+        import asyncio
 import subprocess
 import math
 import wave
