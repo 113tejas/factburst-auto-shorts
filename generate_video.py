@@ -9,12 +9,16 @@ import time
 import wave
 import array
 import re
+import io
+import html
 
+from urllib.parse import urlencode, quote
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
+from functools import lru_cache
 
 import edge_tts
-from PIL import Image, ImageDraw, ImageFont, features
+from PIL import Image, ImageDraw, ImageFont, features, ImageOps
 
 if not features.check("raqm"):
     raise RuntimeError("Install Pillow with RAQM")
@@ -99,8 +103,8 @@ def api(path, payload=None):
 
 def content():
     prompt = f"""
-Create two family-friendly educational Telugu videos
-for FactBurst Daily.
+Create two family-friendly educational videos
+for the YouTube channel FactBurst Daily.
 
 Category: {category}
 Date: {day}
@@ -108,18 +112,57 @@ Date: {day}
 Avoid previously used topics:
 {json.dumps(history, ensure_ascii=False)}
 
-Choose one fresh and specific educational topic.
+Choose one fresh and specific educational topic
+with freely licensed photographs available
+on Wikimedia Commons.
 
-Requirements:
-- Natural Telugu narration.
+LANGUAGE REQUIREMENTS:
+
+- Use natural conversational Telugu-English mix.
+- Speak like a friendly Telugu YouTube presenter.
+- Use Telugu script for Telugu words.
+- Use Latin script for common English words.
+- Avoid complicated literary Telugu.
+- Avoid robotic or textbook-style narration.
+- Do not force English words into every sentence.
+- Use simple language understood by adults
+  and children.
+- Start with an interesting hook.
+- Maintain curiosity throughout the video.
+
+Example narration style:
+
+మీకు తెలుసా? ఈ Mimic Octopus సముద్రంలో
+ఉండే ఒక amazing creature. Danger వచ్చినప్పుడు
+ఇది ఇతర sea animals లాగా తన రూపాన్ని
+మార్చుకోగలదు.
+
+VISUAL REQUIREMENTS:
+
+- Every scene must have a relevant visual.
+- The actual subject must appear in the video.
+- If the topic is Mimic Octopus, show the
+  actual Mimic Octopus.
+- If the topic is a particular temple,
+  show that exact temple.
+- If the topic is an animal, show that animal.
+- Do not use generic trees, cartoon people,
+  unrelated buildings or random images.
+- Provide a precise English image search query
+  for every scene.
+- Include the exact subject name in each query.
+- Choose visually documented subjects.
+
+CONTENT REQUIREMENTS:
+
 - Suitable for a general audience.
-- Interesting for children and adults.
+- Interesting for adults and children.
 - No violence, sexual content, hate or horror.
 - No dangerous instructions.
 - No advertising.
 - Use established facts.
-- Distinguish religious beliefs from historical facts.
-- Spell numbers in Telugu.
+- Do not invent statistics or historical facts.
+- Distinguish religious beliefs from history.
 - Different openings for Short and Long Video.
 - Main title under 75 characters.
 - Scene titles under 35 characters.
@@ -127,14 +170,18 @@ Requirements:
 Return only valid JSON with these fields:
 
 topic: English topic name
-title: Telugu video title
-description: Telugu description
+title: Telugu-English video title
+description: Telugu-English description
 short: exactly 4 scene objects
 long: exactly 12 scene objects
 
 Every scene must contain:
-title: Telugu scene title
-narration: Telugu narration
+
+title: Telugu-English scene title
+narration: Telugu-English narration
+visual_query: precise English Wikimedia Commons
+image search phrase naming the exact subject
+and relevant scene detail.
 
 Short narration: 60 to 75 words total.
 Long narration: 550 to 650 words total.
@@ -149,7 +196,6 @@ No markdown.
         path = "/models?pageSize=100"
 
         if token:
-            from urllib.parse import quote
             path += "&pageToken=" + quote(token, safe="")
 
         result = api(path)
@@ -247,6 +293,9 @@ No markdown.
             assert all(
                 s["title"].strip()
                 and s["narration"].strip()
+                and s["visual_query"].strip()
+                and re.search(r"[A-Za-z]", s["narration"])
+                and re.search(r"[\u0C00-\u0C7F]", s["narration"])
                 for s in c["short"] + c["long"]
             )
 
@@ -259,13 +308,6 @@ No markdown.
                 len(s["narration"].split())
                 for s in c["long"]
             ) <= 800
-
-            assert all(
-                re.search(
-                    "[ఀ-౿]", s["narration"]
-                )
-                for s in c["short"] + c["long"]
-            )
 
             assert len(c["title"]) < 90
 
@@ -292,8 +334,7 @@ No markdown.
             )
 
     raise RuntimeError(
-        "All Gemini models failed. "
-        "Check HTTP error details above."
+        "All Gemini models failed."
     )
 
 
@@ -313,21 +354,175 @@ def duration(p):
     )
 
 
+def clean(s):
+    return html.unescape(
+        re.sub(r"<[^>]*>", "", s or "")
+    ).strip()
+
+
+def commons(params):
+    url = (
+        "https://commons.wikimedia.org/w/api.php?"
+        + urlencode(params)
+    )
+
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent":
+            "FactBurstDaily/1.0 educational video generator"
+        }
+    )
+
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.load(r)
+
+
+def normalize(s):
+    return re.sub(
+        r"[^a-z0-9]+",
+        " ",
+        s.lower()
+    ).strip()
+
+
+@lru_cache(maxsize=32)
+def find_visual(query, topic):
+
+    print("Searching image:", query, flush=True)
+
+    for term in dict.fromkeys([query, topic]):
+
+        data = commons({
+            "action": "query",
+            "format": "json",
+            "generator": "search",
+            "gsrsearch": term + " filetype:bitmap",
+            "gsrnamespace": 6,
+            "gsrlimit": 12,
+            "prop": "imageinfo",
+            "iiprop": "url|extmetadata|mime",
+            "iiurlwidth": 1280
+        })
+
+        pages = sorted(
+            data.get("query", {})
+            .get("pages", {}).values(),
+            key=lambda x: x.get("index", 999)
+        )
+
+        for page in pages:
+            try:
+                info = page["imageinfo"][0]
+                meta = info.get("extmetadata", {})
+
+                license_name = clean(
+                    meta.get(
+                        "LicenseShortName", {}
+                    ).get("value", "")
+                )
+
+                allowed = [
+                    "CC0",
+                    "Public domain",
+                    "CC BY 4.0",
+                    "CC BY 3.0",
+                    "CC BY 2.0"
+                ]
+
+                if license_name not in allowed:
+                    continue
+
+                label = (
+                    page["title"] + " " +
+                    clean(
+                        meta.get(
+                            "ImageDescription", {}
+                        ).get("value", "")
+                    )
+                )
+
+                if normalize(topic) not in normalize(label):
+                    continue
+
+                image_url = info.get(
+                    "thumburl",
+                    info["url"]
+                )
+
+                req = urllib.request.Request(
+                    image_url,
+                    headers={
+                        "User-Agent":
+                        "FactBurstDaily/1.0 educational video generator"
+                    }
+                )
+
+                with urllib.request.urlopen(
+                    req, timeout=60
+                ) as r:
+                    image_data = r.read(20_000_000)
+
+                im = ImageOps.exif_transpose(
+                    Image.open(io.BytesIO(image_data))
+                ).convert("RGB")
+
+                if min(im.size) < 200:
+                    continue
+
+                credit = {
+                    "title": page["title"],
+                    "artist": clean(
+                        meta.get(
+                            "Artist", {}
+                        ).get("value", "Unknown")
+                    ),
+                    "license": license_name,
+                    "license_url": meta.get(
+                        "LicenseUrl", {}
+                    ).get("value", ""),
+                    "source": info["descriptionurl"]
+                }
+
+                print(
+                    "Image selected:",
+                    page["title"],
+                    flush=True
+                )
+
+                return im, credit
+
+            except Exception as e:
+                print(
+                    "Image skipped:",
+                    type(e).__name__,
+                    flush=True
+                )
+
+    raise RuntimeError(
+        "No suitable licensed image found for " + query
+    )
+
+
 def text(d, s, w, y, size, space):
+
     for z in range(size, 11, -1):
+
         f = ImageFont.truetype(FONT, z)
         lines = []
 
         for word in s.split():
+
             if (
                 lines
                 and d.textlength(
                     lines[-1] + " " + word,
                     font=f,
                     language="te"
-                ) <= w - 120
+                ) <= w - 100
             ):
                 lines[-1] += " " + word
+
             else:
                 lines.append(word)
 
@@ -346,12 +541,14 @@ def text(d, s, w, y, size, space):
         )
 
         if total <= space and all(
-            b[2] - b[0] <= w - 100
+            b[2] - b[0] <= w - 80
             for b in boxes
         ):
+
             y += (space - total) // 2
 
             for line, b in zip(lines, boxes):
+
                 d.text(
                     (
                         (w - b[2] - b[0]) // 2,
@@ -370,173 +567,110 @@ def text(d, s, w, y, size, space):
     raise ValueError("Caption too long")
 
 
-def picture(w, h, title, caption, i, t):
+def picture(
+    w, h, title, caption,
+    i, t, photo, credit
+):
+
     im = Image.new(
-        "RGB", (w, h), "#DDF3F0"
+        "RGB", (w, h), "#10232E"
     )
 
     d = ImageDraw.Draw(im)
 
-    for k in range(3):
-        cx = int(
-            (w * k / 3 + t * 20 + i * 130)
-            % (w + 140)
-        ) - 70
+    top = int(h * 0.15)
+    bottom = int(h * 0.73)
 
-        cy = int(h * .29) + k * 22
-
-        d.ellipse(
-            (cx - 75, cy - 18,
-             cx + 75, cy + 18),
-            fill="#FFFFFF"
-        )
-
-    d.ellipse(
-        (-100, int(h * .59), w + 100, h),
-        fill="#92CFAC"
+    area = (
+        w - 24,
+        bottom - top - 12
     )
 
+    zoom = (
+        1 + 0.04 *
+        (1 - math.cos(t * 0.35)) / 2
+    )
+
+    fitted = ImageOps.contain(
+        photo,
+        (
+            int(area[0] * zoom),
+            int(area[1] * zoom)
+        )
+    )
+
+    layer = Image.new(
+        "RGB", area, "#10232E"
+    )
+
+    layer.paste(
+        fitted,
+        (
+            (area[0] - fitted.width) // 2,
+            (area[1] - fitted.height) // 2
+        )
+    )
+
+    im.paste(layer, (12, top))
+
     d.rounded_rectangle(
-        (25, 25, w - 25, int(h * .22)),
-        25,
+        (15, 8, w - 15, top - 4),
+        radius=15,
         fill="#173D45"
     )
 
     text(
-        d, title, w, 35,
-        38, int(h * .22) - 45
+        d, title, w,
+        8, 38, top - 16
     )
-
-    x = int(w * .28)
-    y = int(h * .48) + int(
-        6 * math.sin(t * 4)
-    )
-
-    s = min(w, h) / 720
-
-    def oval(a, b, c, e, color):
-        d.ellipse(
-            (
-                x + int(a * s),
-                y + int(b * s),
-                x + int(c * s),
-                y + int(e * s)
-            ),
-            fill=color
-        )
-
-    oval(-70, -115, 70, 25, "#E8B78B")
-    oval(-72, -125, 72, -65, "#49382E")
-    oval(-35, -55, -20, -40, "#17252A")
-    oval(20, -55, 35, -40, "#17252A")
-
-    d.arc(
-        (x - 25, y - 35, x + 25, y + 5),
-        0, 180,
-        fill="#673F32",
-        width=4
-    )
-
-    d.rounded_rectangle(
-        (x - 65, y + 25, x + 65, y + 125),
-        20,
-        fill="#F2A65A"
-    )
-
-    d.line(
-        [
-            (x + 47, y + 47),
-            (x + 95, y + 65),
-            (
-                x + 117 + int(10 * math.sin(6 * t)),
-                y + 16
-            )
-        ],
-        fill="#E8B78B",
-        width=19
-    )
-
-    x = int(w * .73)
-    y += int(9 * math.cos(2 * t))
-
-    if category in (
-        "Nature", "Animals", "Geography"
-    ):
-        d.rectangle(
-            (x - 15, y, x + 15, y + 100),
-            fill="#795548"
-        )
-
-        oval(
-            -100, -110, 100, 30,
-            "#42966A"
-        )
-
-    elif category in (
-        "Devotion", "History", "Temples"
-    ):
-        for j in range(4):
-            a = 100 - j * 20
-
-            d.rectangle(
-                (
-                    x - a,
-                    y + 70 - j * 40,
-                    x + a,
-                    y + 105 - j * 40
-                ),
-                fill="#C99B65"
-            )
-
-    else:
-        oval(-100, -100, 100, 100, "#4E91D8")
-        oval(-75, -60, 10, 5, "#68B984")
-        oval(10, 5, 75, 65, "#68B984")
 
     d.rounded_rectangle(
         (
-            25,
-            int(h * .72),
-            w - 25,
-            int(h * .94)
+            15,
+            bottom,
+            w - 15,
+            int(h * 0.93)
         ),
-        25,
+        radius=15,
         fill="#173D45"
     )
 
     text(
         d, caption, w,
-        int(h * .72) + 10,
+        bottom + 8,
         34,
-        int(h * .22) - 20
+        int(h * 0.20) - 12
     )
+
+    f = ImageFont.truetype(FONT, 15)
 
     d.text(
-        (w // 2, int(h * .97)),
-        "FACTBURST DAILY",
-        fill="#173D45",
+        (w // 2, int(h * 0.96)),
+        "FACTBURST DAILY | Wikimedia Commons",
+        font=f,
+        fill="white",
         anchor="mm"
     )
-
-    for j in range(4):
-        a = t + j * math.pi / 2
-
-        u = math.cos(a) * 133
-        v = math.sin(a) * 112
-
-        oval(
-            u - 7, v - 7,
-            u + 7, v + 7,
-            "#EDAA36"
-        )
 
     return im
 
 
-async def render(scenes, output, w, h, prefix):
+async def render(
+    scenes, output, w, h,
+    prefix, topic, credits
+):
+
     files = []
 
     for i, scene in enumerate(scenes):
+
+        photo, credit = find_visual(
+            scene["visual_query"],
+            topic
+        )
+
+        credits.append(credit)
+
         audio = f"{prefix}_{i}.mp3"
         video = f"{prefix}_{i}.mp4"
 
@@ -556,6 +690,7 @@ async def render(scenes, output, w, h, prefix):
                 break
 
             except Exception:
+
                 if attempt == 2:
                     raise
 
@@ -596,9 +731,11 @@ async def render(scenes, output, w, h, prefix):
         )
 
         try:
+
             for n in range(
                 math.ceil(secs * 12)
             ):
+
                 chunk = min(
                     len(chunks) - 1,
                     int(
@@ -609,11 +746,15 @@ async def render(scenes, output, w, h, prefix):
                 )
 
                 if n % 2 == 0:
+
                     frame = picture(
                         w, h,
                         scene["title"],
                         chunks[chunk],
-                        i, n / 12
+                        i,
+                        n / 12,
+                        photo,
+                        credit
                     ).tobytes()
 
                 p.stdin.write(frame)
@@ -639,6 +780,7 @@ async def render(scenes, output, w, h, prefix):
     )
 
     if not Path("bed.wav").exists():
+
         samples = array.array("h")
 
         notes = [
@@ -649,7 +791,9 @@ async def render(scenes, output, w, h, prefix):
         ]
 
         for note in notes:
+
             for n in range(16536):
+
                 t = n / 22048
 
                 samples.append(
@@ -660,17 +804,23 @@ async def render(scenes, output, w, h, prefix):
                         )
                         * math.exp(-5 * t)
                         * math.sin(
-                            math.pi * t / .75
+                            math.pi * t / 0.75
                         )
                     )
                 )
 
         with wave.open("bed.wav", "wb") as f:
+
             f.setparams(
-                (1, 2, 22048, 0, "NONE", "none")
+                (
+                    1, 2, 22048, 0,
+                    "NONE", "none"
+                )
             )
 
-            f.writeframes(samples.tobytes())
+            f.writeframes(
+                samples.tobytes()
+            )
 
     run(
         "ffmpeg",
@@ -698,21 +848,54 @@ async def render(scenes, output, w, h, prefix):
 
 
 async def main():
+
     c = content()
+    credits = []
 
     await render(
         c["short"],
         "short.mp4",
         720, 1280,
-        "short"
+        "short",
+        c["topic"],
+        credits
     )
 
     await render(
         c["long"],
         "long.mp4",
         1280, 720,
-        "long"
+        "long",
+        c["topic"],
+        credits
     )
+
+    unique = {
+        x["source"]: x
+        for x in credits
+    }
+
+    attribution = (
+        "\n\nVisual credits (animated framing):\n"
+        + "\n".join(
+            f'{x["title"]} - '
+            f'{x["artist"]} - '
+            f'{x["license"]} '
+            f'{x["license_url"]} '
+            f'{x["source"]}'
+            for x in unique.values()
+        )
+    )
+
+    c["description"] += attribution
+
+    if len(
+        c["description"].encode("utf-8")
+    ) > 4900:
+
+        raise RuntimeError(
+            "Image credits exceed YouTube description limit"
+        )
 
     Path("video_metadata.json").write_text(
         json.dumps(
