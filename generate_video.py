@@ -24,7 +24,7 @@ if not features.check("raqm"):
     raise RuntimeError("Install Pillow with RAQM")
 
 BASE = "https://generativelanguage.googleapis.com/v1beta"
-KEY = os.environ["GEMINI_API_KEY"].strip()
+KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 
 FONT = "/usr/share/fonts/truetype/noto/NotoSansTelugu-Regular.ttf"
 LATIN_FONT = "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"
@@ -77,7 +77,7 @@ def api(path, payload=None):
             )
 
             with urllib.request.urlopen(
-                req, timeout=180
+                req, timeout=45
             ) as response:
                 return json.load(response)
 
@@ -91,9 +91,9 @@ def api(path, payload=None):
                 flush=True
             )
 
-            if e.code in (429, 500, 502, 503, 504):
+            if e.code in (500, 502, 503, 504):
                 if attempt < 2:
-                    time.sleep(20 * (attempt + 1))
+                    time.sleep(3 * (attempt + 1))
                     continue
 
             raise
@@ -106,6 +106,8 @@ def api(path, payload=None):
 
 
 def content():
+    if not KEY:
+        raise RuntimeError("GEMINI_API_KEY missing; use FACTBURST_SCRIPT for offline script reuse.")
     prompt = f"""
 Create two family-friendly educational videos
 for the YouTube channel FactBurst Daily.
@@ -248,7 +250,7 @@ No markdown.
 
     print("Available models:", names, flush=True)
 
-    for model in names:
+    for model in names[:4]:
         try:
             print("Trying:", model, flush=True)
 
@@ -858,8 +860,13 @@ async def main():
 
     # Validate every visual before spending time rendering either video.
     original_history = history.copy()
+    local_script = os.environ.get("FACTBURST_SCRIPT") or ("input_script.json" if Path("input_script.json").exists() else "")
     for attempt in range(3):
-        c = content()
+        c = json.loads(Path(local_script).read_text(encoding="utf-8")) if local_script else content()
+        if len(c["short"]) != 4 or len(c["long"]) != 12 or not c["topic"].strip():
+            raise ValueError("Invalid input script")
+        if c["topic"].strip().casefold() in {x.strip().casefold() for x in original_history}:
+            raise ValueError("Topic already used")
         try:
             for scene in c["short"] + c["long"]:
                 find_visual(scene["visual_query"], c["topic"])
@@ -868,10 +875,16 @@ async def main():
             print(f"Topic rejected: {c['topic']}: {exc}", flush=True)
             history.append(c["topic"])
             find_visual.cache_clear()
-            if attempt == 2:
+            if attempt == 2 or local_script:
                 raise
     history[:] = original_history
     credits = []
+    # Check caption layout before TTS or video encoding.
+    for scenes, w, h in [(c["short"], 720, 1280), (c["long"], 1280, 720)]:
+        for scene in scenes:
+            words = scene["narration"].split()
+            for j in range(0, len(words), 10):
+                picture(w, h, scene["title"], " ".join(words[j:j+10]), 0, 0, Image.new("RGB", (300, 300)), {})
 
     await render(
         c["short"],
@@ -942,4 +955,9 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    if "--font-test" in __import__("sys").argv:
+        picture(720, 1280, "Amazing చేప", "Light refraction వల్ల target వేరే చోట కనిపిస్తుంది", 0, 0, Image.new("RGB", (300, 300)), {}).save("font_test.png")
+        print("Font preview saved: font_test.png", flush=True)
+    else:
+        asyncio.run(main())
+     
