@@ -11,17 +11,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install video tools and Telugu fonts
+      - name: Install video tools and fonts
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-noto-core fonts-dejavu-core
+          sudo apt-get install -y ffmpeg fonts-noto-core fonts-dejavu-core python3-venv libraqm0
 
       - name: Install Python dependencies
         run: |
           python3 -m venv .venv
-          .venv/bin/python -m pip install edge-tts
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install edge-tts Pillow
 
-      - name: Generate Telugu video
+      - name: Generate Telugu cartoon video
         run: .venv/bin/python generate_video.py
 
       - name: Save generated video
@@ -29,6 +30,5 @@ jobs:
         with:
           name: FactBurst-Short
           path: short.mp4
-
 
           
