@@ -136,7 +136,7 @@ def choose_topic(history):
 
     used = {str(x).strip().lower() for x in history}
     api_key = os.environ.get("GEMINI_API_KEY", "")
-    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash-lite")
 
     prompt = (
         "Create a fresh educational topic for FactBurst Daily, "
