@@ -1,23 +1,20 @@
 import asyncio
-import os
 import json
 import math
+import random
 import re
 import subprocess
 import urllib.request
 import urllib.parse
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from datetime import datetime, timezone, timedelta
 from io import BytesIO
-from functools import lru_cache
 
-import edge_tts
+
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 VOICE = "te-IN-ShrutiNeural"
 FPS = 12
-WIDTH = 720
-HEIGHT = 1280
 
 IST = timezone(timedelta(hours=5, minutes=30))
 TODAY = datetime.now(IST).date()
@@ -34,949 +31,204 @@ ENGLISH_FONT = (
     "DejaVuSans-Bold.ttf"
 )
 
-API_KEY = os.getenv("GEMINI_API_KEY", "")
-
-BASE = (
-    "https://generativelanguage.googleapis.com/"
-    "v1beta/"
-)
-
-CATEGORIES = [
-    "Indian temples and architecture",
-    "Women's hygiene and awareness",
-    "Interesting animal facts",
-    "Indian Army rescue and humanitarian work",
-    "Men's mental wellbeing",
-    "Indian mythology and devotion",
-    "Everyday technology",
-    "Women's mental wellbeing",
-    "Nature and wildlife",
-    "Interesting Indian history",
-    "Human psychology",
-    "Science in everyday life",
-    "Indian culture and traditions",
-    "Space and astronomy"
-]
-
-CATEGORY = CATEGORIES[
-    TODAY.toordinal() % len(CATEGORIES)
-]
-
-PALETTES = [
-    ("#351631", "#A63D40"),
-    ("#102D27", "#137568"),
-    ("#392342", "#94455C"),
-    ("#292038", "#A46228"),
-    ("#371D31", "#893945"),
-    ("#16372B", "#488657"),
-    ("#402135", "#B45438")
-]
-
-
 def load_history():
     if not HISTORY.exists():
         return []
 
-    data = json.loads(
-        HISTORY.read_text(encoding="utf-8")
-    )
+    data = json.loads(HISTORY.read_text(encoding="utf-8"))
 
     if not isinstance(data, list):
-        raise ValueError("Invalid topic history")
+        raise ValueError("Invalid topic_history.json")
 
     return data
 
 
-def api(path, payload=None):
-    headers = {
-        "x-goog-api-key": API_KEY,
-        "Content-Type": "application/json"
-    }
-
-    body = None
-
-    if payload is not None:
-        body = json.dumps(payload).encode()
-
-    request = urllib.request.Request(
-        BASE + path,
-        data=body,
-        headers=headers
-    )
-
-    with urllib.request.urlopen(
-        request,
-        timeout=75
-    ) as response:
-        return json.load(response)
-
-
-def available_models():
+def choose_topic(history):
+    import os
+    import urllib.error
+    used = {str(x).strip().casefold() for x in history}
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("Missing GEMINI_API_KEY")
+    base = "https://generativelanguage.googleapis.com/v1beta/"
+    headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
     models = []
     token = ""
-
     while True:
-        params = {"pageSize": 100}
-
-        if token:
-            params["pageToken"] = token
-
-        page = api(
-            "models?" +
-            urllib.parse.urlencode(params)
-        )
-
+        query = urllib.parse.urlencode({"pageSize": 100, **({"pageToken": token} if token else {})})
+        with urllib.request.urlopen(urllib.request.Request(base + "models?" + query, headers=headers), timeout=30) as response:
+            page = json.load(response)
         models.extend(page.get("models", []))
-
         token = page.get("nextPageToken")
-
         if not token:
             break
-
-    names = [
-        model["name"]
-        for model in models
-        if "generateContent" in
-        model.get("supportedGenerationMethods", [])
-        and "gemini" in model["name"]
-        and "flash" in model["name"]
-        and not any(
-            word in model["name"]
-            for word in [
-                "image", "audio", "tts",
-                "live", "robotics",
-                "experimental"
-            ]
-        )
-    ]
-
-    return sorted(
-        names,
-        key=lambda n: (
-            "preview" in n,
-            "lite" not in n,
-            n
-        )
+    names = [m["name"] for m in models if "generateContent" in m.get("supportedGenerationMethods", []) and "gemini" in m["name"] and "flash" in m["name"] and not any(x in m["name"] for x in ("tts", "image", "audio", "live", "robotics", "preview", "experimental", "exp-"))]
+    names.sort(key=lambda n: ("lite" not in n, n), reverse=False)
+    if not names:
+        raise RuntimeError("No compatible Gemini Flash text model found")
+    category = CATEGORIES[TODAY.toordinal()%len(CATEGORIES)]
+    prompt = (
+        "Create a Telugu-English educational YouTube Short for FactBurst Daily. "
+        f"Pick a fresh specific topic only within {category}. "
+        "Use respectful family friendly content. Separate faith from documented history. "
+        "For health use simple nonclinical awareness with no medical claims, diagnosis or treatments. "
+        "No gore, no explicit imagery, no weapons or operational details. "
+        "Use familiar spoken Telugu mixed with English, no digits in speech. "
+        "Name under 28 characters. Start with a brief curiosity question. Avoid: "
+        + json.dumps(history, ensure_ascii=False)
+        + "\nReturn JSON: topic, name, hook, facts, visual_topics. "
+        "Topic must be an English Wikipedia article title. Name must be short. "
+        "Write a compelling natural Telugu hook and exactly three short facts. "
+        "Keep total narration under 58 words. Avoid disputed claims and exaggeration. "
+        "Use conversational Telugu with natural English, spell years in spoken Telugu. "
+        "visual_topics must contain five English Wikimedia Commons image search phrases, "
+        "one for the hook, each of the three facts, and the ending. "
+        "Choose concrete, directly relevant subjects with available photographs or historical art."
     )
 
-
-def gemini(model, prompt):
-    result = api(
-        model + ":generateContent",
-        {
-            "contents": [
-                {
-                    "parts": [
-                        {"text": prompt}
-                    ]
-                }
-            ],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                "temperature": 0.7
-            }
-        }
-    )
-
-    parts = result["candidates"][0]["content"]["parts"]
-
-    raw = "".join(
-        part.get("text", "")
-        for part in parts
-        if not part.get("thought")
-    )
-
-    return json.loads(raw)
-
-
-def choose_topic(history):
-    previous = {
-        str(x).strip().casefold()
-        for x in history
-    }
-
-    prompt = f"""
-Create an original educational YouTube Short
-for FactBurst Daily.
-
-Today's category: {CATEGORY}
-
-Avoid these previous topics:
-{json.dumps(history, ensure_ascii=False)}
-
-Requirements:
-
-- Select one fresh specific topic.
-- Natural conversational Telugu-English mix.
-- Friendly Telugu like a real person speaking.
-- Strong curiosity hook in the first two seconds.
-- Avoid generic introductions.
-- Make the opening interesting and surprising.
-- Use simple words.
-- Suitable for adults and general audiences.
-- Explain one clear interesting idea.
-- Exactly three short facts.
-- Maximum fifty-eight narration words.
-- Use spoken Telugu words for numbers and years.
-- Never use numerical digits in narration.
-- Use reliable established facts.
-- Never invent statistics or events.
-- Distinguish religious beliefs from history.
-- No exaggerated or misleading claims.
-- No graphic imagery or violence.
-- Army topics should focus on bravery and rescue.
-- Health topics should focus on awareness.
-- No medical diagnosis or treatment promises.
-- Mental health topics must be respectful.
-- No sexual content.
-- No advertising.
-- No repetitive introductions.
-- Give five relevant English image search phrases.
-- Each visual must match the narration.
-- Avoid unrelated moon or space visuals.
-
-Return only JSON in this format:
-
-{{
-  "topic": "Specific English topic",
-  "name": "Short English or Telugu title",
-  "hook": "Interesting Telugu-English question",
-  "facts": [
-    "First fact",
-    "Second fact",
-    "Third fact"
-  ],
-  "visual_topics": [
-    "Opening subject",
-    "First fact subject",
-    "Second fact subject",
-    "Third fact subject",
-    "Closing subject"
-  ]
-}}
-"""
-
-    for model in available_models()[:4]:
+    payload = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7}}
+    for model in names[:5]:
         try:
             print("Trying model:", model, flush=True)
-
-            item = gemini(model, prompt)
-
-            if not all(
-                isinstance(item.get(key), str)
-                and item[key].strip()
-                for key in ["topic", "name", "hook"]
-            ):
-                continue
-
-            if item["topic"].strip().casefold() in previous:
-                continue
-
+            request = urllib.request.Request(base + model + ":generateContent", data=json.dumps(payload).encode(), headers=headers, method="POST")
+            with urllib.request.urlopen(request, timeout=90) as response:
+                result = json.load(response)
+            raw = result["candidates"][0]["content"]["parts"][0]["text"]
+            item = json.loads(raw)
+            if not all(isinstance(item.get(k), str) and item[k].strip() for k in ("topic", "name", "hook")):
+                raise ValueError("Invalid topic fields")
+            if item["topic"].strip().casefold() in used:
+                raise ValueError("Duplicate topic")
             facts = item.get("facts", [])
-
-            if (
-                not isinstance(facts, list)
-                or len(facts) != 3
-                or not all(
-                    isinstance(x, str) and x.strip()
-                    for x in facts
-                )
-            ):
-                continue
-
+            if not isinstance(facts, list) or len(facts) != 3 or not all(isinstance(f, str) and f.strip() for f in facts):
+                raise ValueError("Invalid facts")
             queries = item.get("visual_topics", [])
-
-            if (
-                not isinstance(queries, list)
-                or len(queries) != 5
-                or not all(
-                    isinstance(x, str) and x.strip()
-                    for x in queries
-                )
-            ):
-                continue
-
-            speech = " ".join([
-                item["hook"],
-                *facts
-            ])
-
-            if len(speech.split()) > 68:
-                continue
-
-            if not re.search(r"[\u0c00-\u0c7f]", speech):
-                continue
-
-            if any(c in speech for c in "<>"):
-                continue
-
-            item["_model"] = model
-
-            print(
-                "New topic generated successfully",
-                flush=True
-            )
-
+            if not isinstance(queries, list) or len(queries) != 5 or not all(isinstance(q, str) and q.strip() for q in queries):
+                raise ValueError("Missing visual queries")
+            speech=" ".join([item["hook"],*facts])
+            if len(speech.split())>66 or not re.search("[ఀ-౿]",speech) or any(x in speech for x in "<>"):
+                raise ValueError("Invalid narration")
+            item.update(_category=category,_model=model)
+            print("New topic generated successfully", flush=True)
             return item
-
+        except urllib.error.HTTPError as error:
+            print("Gemini HTTP error:", error.code, flush=True)
         except Exception as error:
-            print(
-                "Content retry:",
-                type(error).__name__,
-                flush=True
-            )
-
-    raise RuntimeError("Content unavailable")
+            print("Gemini generation failed:", type(error).__name__, flush=True)
+    raise RuntimeError("No Gemini model generated a fresh topic; publishing stopped.")
 
 
 def get_image(query, used):
     import html
-
-    headers = {
-        "User-Agent": (
-            "FactBurstDaily/4.0 "
-            "(https://github.com/113tejas/"
-            "factburst-auto-shorts)"
-        )
-    }
-
-    params = {
-        "action": "query",
-        "format": "json",
-        "generator": "search",
-        "gsrsearch": query + " filetype:bitmap",
-        "gsrnamespace": 6,
-        "gsrlimit": 12,
-        "prop": "imageinfo",
-        "iiprop": "url|extmetadata",
-        "iiurlwidth": 960
-    }
-
-    url = (
-        "https://commons.wikimedia.org/w/api.php?"
-        + urllib.parse.urlencode(params)
-    )
-
+    headers = {"User-Agent": "FactBurstDaily/2.0 (https://github.com/113tejas/factburst-auto-shorts)"}
+    params = urllib.parse.urlencode({
+        "action": "query", "format": "json", "generator": "search",
+        "gsrsearch": query + " filetype:bitmap", "gsrnamespace": 6,
+        "gsrlimit": 20, "prop": "imageinfo",
+        "iiprop": "url|extmetadata", "iiurlwidth": 960
+    })
     try:
-        request = urllib.request.Request(
-            url,
-            headers=headers
-        )
-
-        with urllib.request.urlopen(
-            request,
-            timeout=12
-        ) as response:
-            pages = json.load(response).get(
-                "query", {}
-            ).get("pages", {})
-
-        ordered = sorted(
-            pages.values(),
-            key=lambda p: p.get("index", 999)
-        )
-
-        for page in ordered[:8]:
-            if page.get("pageid") in used:
+        req = urllib.request.Request("https://commons.wikimedia.org/w/api.php?" + params, headers=headers)
+        with urllib.request.urlopen(req, timeout=10) as response:
+            pages = json.load(response).get("query", {}).get("pages", {})
+        for page in sorted(pages.values(), key=lambda p: p.get("index", 999))[:8]:
+            if page["pageid"] in used:
                 continue
-
-            info = (
-                page.get("imageinfo") or [{}]
-            )[0]
-
+            info = (page.get("imageinfo") or [{}])[0]
             meta = info.get("extmetadata", {})
-
-            license_name = meta.get(
-                "LicenseShortName", {}
-            ).get("value", "").lower()
-
-            allowed = [
-                "public domain",
-                "cc0",
-                "cc0 1.0",
-                "cc by 4.0",
-                "cc by 3.0",
-                "cc by 2.0"
-            ]
-
-            if license_name not in allowed:
+            license_name = meta.get("LicenseShortName", {}).get("value", "").lower()
+            if license_name not in ("public domain", "cc0", "cc0 1.0", "cc by 4.0", "cc by 3.0", "cc by 2.0"):
                 continue
-
             try:
-                image_url = (
-                    info.get("thumburl")
-                    or info.get("url")
-                )
-
-                if not image_url:
+                req = urllib.request.Request(info.get("thumburl") or info["url"], headers=headers)
+                with urllib.request.urlopen(req, timeout=10) as response:
+                    photo = Image.open(BytesIO(response.read(15000000))).convert("RGB")
+                if min(photo.size) < 300:
                     continue
-
-                request = urllib.request.Request(
-                    image_url,
-                    headers=headers
-                )
-
-                with urllib.request.urlopen(
-                    request,
-                    timeout=10
-                ) as response:
-                    photo = Image.open(
-                        BytesIO(response.read(15000000))
-                    ).convert("RGB")
-
-                if min(photo.size) < 250:
-                    continue
-
-                artist = html.unescape(
-                    re.sub(
-                        r"<[^>]+>",
-                        "",
-                        meta.get(
-                            "Artist", {}
-                        ).get("value", "Unknown")
-                    )
-                )
-
-                if (
-                    license_name.startswith("cc by")
-                    and artist.strip() in ["", "Unknown"]
-                ):
-                    continue
-
-                credit = (
-                    f"{page['title']} — {artist}, "
-                    f"{license_name}, "
-                    f"{info['descriptionurl']}"
-                )
-
-                if license_name.startswith("cc by"):
-                    version = license_name.split()[-1]
-
-                    credit += (
-                        " https://creativecommons.org/"
-                        f"licenses/by/{version}/"
-                    )
-
-                credit += " Cropped and animated."
-
-                if len(credit.encode()) > 800:
-                    continue
-
                 used.add(page["pageid"])
-
-                photo.thumbnail((1400, 1400))
-
-                return photo, credit
-
+                artist = html.unescape(re.sub(r"<[^>]+>", "", meta.get("Artist", {}).get("value", "Unknown")))
+                if license_name.startswith("cc by ") and artist.strip() in ("", "Unknown"):
+                    continue
+                credit = f"{page['title']} — {artist}; {license_name}; {info['descriptionurl']}"
+                if license_name.startswith("cc by "):
+                    version = license_name.split()[-1]
+                    credit += f"; https://creativecommons.org/licenses/by/{version}/"
+                return photo, credit + "; cropped/animated"
             except Exception as error:
-                if getattr(error, "code", None) in (
-                    403, 429
-                ):
-                    get_image.blocked = True
+                if getattr(error,"code",None) in (403,429):
+                    get_image.blocked=True
                     break
-
-                continue
-
+                print("Image candidate rejected:", type(error).__name__)
     except Exception as error:
-        print(
-            "Image search unavailable:",
-            type(error).__name__,
-            flush=True
-        )
-
-        get_image.blocked = True
-
+        get_image.blocked=True
+        print("Commons search failed:", getattr(error,"code",type(error).__name__))
     return None, None
 
 
-def create_illustrations(item):
-    prompt = f"""
-Create four different flat vector illustrations
-for an educational animated YouTube Short.
+def run(*args):
+    subprocess.run(args, check=True)
 
-Topic: {item["topic"]}
-Opening: {item["hook"]}
-Facts: {json.dumps(item["facts"], ensure_ascii=False)}
 
-Draw the actual topic and matching objects.
-Each scene should look different.
+def duration(filename):
+    result = subprocess.check_output([
+        "ffprobe", "-v", "error",
+        "-show_entries", "format=duration",
+        "-of", "csv=p=0", filename
+    ])
 
-Use colorful recognizable illustrations.
-Use no text.
-No violence, nudity or graphic imagery.
-For health topics use respectful symbolic visuals.
-
-Each scene contains eight to sixteen shapes.
-Artboard coordinates are between zero and one hundred.
-
-Allowed shape formats:
-
-["ellipse","#ffcc44",10,20,90,80]
-["rect","#228844",5,5,95,12]
-["poly","#ff8855",20,20,80,50,20,80]
-
-Return only valid JSON:
-
-{{
-  "drawings": [
-    [],
-    [],
-    [],
-    []
-  ]
-}}
-"""
-
-    result = gemini(item["_model"], prompt)
-
-    drawings = result["drawings"]
-
-    if len(drawings) != 4:
-        raise ValueError("Incomplete illustrations")
-
-    for scene in drawings:
-        if not 4 <= len(scene) <= 32:
-            raise ValueError("Invalid illustration")
-
-        for shape in scene:
-            kind, color, *points = shape
-
-            if not re.fullmatch(
-                r"#[0-9a-fA-F]{6}",
-                color
-            ):
-                raise ValueError("Invalid color")
-
-            valid = (
-                kind in ["ellipse", "rect"]
-                and len(points) == 4
-            ) or (
-                kind == "poly"
-                and 6 <= len(points) <= 60
-                and len(points) % 2 == 0
-            )
-
-            if not valid:
-                raise ValueError("Invalid shape")
-
-            if not all(
-                isinstance(p, (int, float))
-                and 0 <= p <= 100
-                for p in points
-            ):
-                raise ValueError("Invalid coordinates")
-
-    return drawings
-
-
-def painted(shapes, t):
-    image = Image.new("RGBA", (640, 640))
-
-    draw = ImageDraw.Draw(image)
-
-    for i, shape in enumerate(shapes):
-        kind, color, *coords = shape
-
-        offset = (
-            9 * math.sin(t * 4)
-            if i >= len(shapes) - 2
-            else 0
-        )
-
-        points = [
-            (
-                round(20 + x * 6),
-                round(20 + y * 6 + offset)
-            )
-            for x, y in zip(
-                coords[::2],
-                coords[1::2]
-            )
-        ]
-
-        if kind == "poly":
-            draw.polygon(points, fill=color)
-
-        else:
-            (a, b), (c, d) = points
-
-            box = (
-                min(a, c),
-                min(b, d),
-                max(a, c),
-                max(b, d)
-            )
-
-            if kind == "ellipse":
-                draw.ellipse(box, fill=color)
-
-            else:
-                draw.rectangle(box, fill=color)
-
-    return image
-
-
-def collect_visuals(item):
-    photos = []
-    credits = []
-    used = set()
-
-    sensitive = any(
-        word in CATEGORY.lower()
-        for word in [
-            "hygiene",
-            "mental",
-            "health"
-        ]
-    )
-
-    if not sensitive:
-        queries = list(dict.fromkeys([
-            item["topic"],
-            *item["visual_topics"]
-        ]))
-
-        for query in queries:
-            try:
-                photo, credit = get_image(
-                    query,
-                    used
-                )
-
-                if photo is not None:
-                    photos.append(photo)
-                    credits.append(credit)
-
-            except Exception:
-                pass
-
-            if len(photos) >= 4:
-                break
-
-            if getattr(get_image, "blocked", False):
-                break
-
-    if len(photos) < 4:
-        try:
-            print(
-                "Creating animated illustrations",
-                flush=True
-            )
-
-            drawings = create_illustrations(item)
-
-            photos.extend(
-                drawings[len(photos):]
-            )
-
-        except Exception as error:
-            print(
-                "Illustration retry unavailable:",
-                type(error).__name__,
-                flush=True
-            )
-
-    if not photos:
-        return None
-
-    visuals = [
-        photos[i % len(photos)]
-        for i in range(5)
-    ]
-
-    return visuals, credits
-
-
-BACKUPS = [
-    {
-        "topic": "Pendulum length",
-        "name": "Pendulum",
-        "hook": "రెండు ఉయ్యాలల్లో ఏది వేగంగా ఊగుతుంది?",
-        "facts": [
-            "రెండింటినీ ఒకే చిన్న angle నుంచి వదిలామని ఊహించండి.",
-            "చిన్న తాడున్న ఉయ్యాల ముందే ఒక round పూర్తి చేస్తుంది.",
-            "తాడు పొడవు నాలుగు రెట్లయితే, ఒక round కి దాదాపు రెట్టింపు time పడుతుంది."
-        ]
-    },
-    {
-        "topic": "Solar eclipse alignment",
-        "name": "Solar Eclipse",
-        "hook": "చిన్న Moon అంత పెద్ద Sun ని ఎలా కప్పేస్తుంది?",
-        "facts": [
-            "సూర్యుడు చాలా పెద్దవాడు. కానీ మనకి చాలా దూరంలో ఉన్నాడు.",
-            "చంద్రుడు దగ్గరగా ఉండటంతో రెండూ ఆకాశంలో దాదాపు ఒకే size లో కనిపిస్తాయి.",
-            "చంద్రుడు మధ్యలోకి వచ్చి సూర్యుడిని కప్పినప్పుడు solar eclipse కనిపిస్తుంది."
-        ]
-    },
-    {
-        "topic": "Binary counting",
-        "name": "Binary",
-        "hook": "మూడు లైట్లతో ఎనిమిది numbers చూపించగలమా?",
-        "facts": [
-            "కుడి నుంచి ఒక్కో light విలువ ఒకటి, రెండు, నాలుగు అనుకుందాం.",
-            "మొదటి లైట్, చివరి లైట్ వెలిగితే నాలుగు ప్లస్ ఒకటి, అంటే ఐదు.",
-            "అన్నీ ఆఫ్ అయితే సున్నా. అన్నీ ఆన్ అయితే ఏడు. మొత్తం ఎనిమిది combinations."
-        ]
-    },
-    {
-        "topic": "Sound vibration",
-        "name": "Sound Waves",
-        "hook": "స్పీకర్ లో పాట వస్తే గాలి ఏం చేస్తుంది?",
-        "facts": [
-            "స్పీకర్ ముందు భాగం ముందుకీ వెనక్కీ వేగంగా కదులుతుంది.",
-            "దగ్గర్లో గాలి కణాలు ఒకదానికొకటి దగ్గరవుతూ మళ్ళీ దూరమవుతాయి.",
-            "ఈ pressure మార్పులు wave లా మన చెవి వరకు ప్రయాణిస్తాయి. అదే sound."
-        ]
-    }
-]
-
-
-def backup_topic(history):
-    previous = {
-        str(x).casefold().strip()
-        for x in history
-    }
-
-    for j in range(len(BACKUPS)):
-        index = (
-            TODAY.toordinal() + j
-        ) % len(BACKUPS)
-
-        item = BACKUPS[index]
-
-        if item["topic"].casefold() not in previous:
-            return item, [index] * 5, []
-
-    raise RuntimeError(
-        "Online services unavailable and all "
-        "backup topics have already been published."
-    )
-
-
-def diagram(kind, t, index):
-    image = Image.new("RGBA", (640, 640))
-    draw = ImageDraw.Draw(image)
-
-    gold = "#FFDA75"
-    coral = "#FF795D"
-    mint = "#73E6C4"
-
-    def disk(x, y, radius, color):
-        draw.ellipse(
-            (
-                x-radius,
-                y-radius,
-                x+radius,
-                y+radius
-            ),
-            fill=color
-        )
-
-    def label(x, y, value, size=40):
-        draw.text(
-            (x, y),
-            value,
-            fill="white",
-            anchor="mm",
-            font=ImageFont.truetype(
-                ENGLISH_FONT,
-                size
-            )
-        )
-
-    if kind == 0:
-        draw.rounded_rectangle(
-            (45, 65, 595, 82),
-            8,
-            fill=gold
-        )
-
-        for x, length, color in [
-            (160, 105, mint),
-            (465, 420, coral)
-        ]:
-            speed = 2 if length == 105 else 1
-
-            angle = 0.28 * math.cos(
-                t * math.pi * speed
-            )
-
-            u = x + length * math.sin(angle)
-            v = 80 + length * math.cos(angle)
-
-            draw.line(
-                (x, 80, u, v),
-                fill="white",
-                width=5
-            )
-
-            disk(x, 80, 9, gold)
-            disk(u, v, 34, color)
-
-            label(
-                x,
-                580,
-                "1x" if length == 105 else "4x"
-            )
-
-    elif kind == 1:
-        x = 320 + 290 * math.cos(
-            t * 1.2 + index
-        )
-
-        for n in range(24):
-            angle = math.pi * n / 12 + t * 0.16
-
-            draw.line(
-                [
-                    (
-                        320 + r * math.cos(angle),
-                        320 + r * math.sin(angle)
-                    )
-                    for r in [
-                        205,
-                        232 + 12 * math.sin(t * 4)
-                    ]
-                ],
-                fill=gold,
-                width=6
-            )
-
-        disk(320, 320, 185, gold)
-        disk(320, 320, 166, "#FF9D37")
-        disk(x, 320, 183, "#241939")
-
-    elif kind == 2:
-        value = int(t * 1.6) % 8
-
-        if index == 2:
-            value = 5
-
-        if index == 3:
-            value = 0 if t < 2 else 7
-
-        for j, bit in enumerate([4, 2, 1]):
-            x = 130 + j * 190
-
-            label(x, 145, str(bit))
-
-            disk(x, 305, 80, "#554058")
-
-            disk(
-                x,
-                305,
-                68,
-                gold if bit & value else "#231B32"
-            )
-
-            label(
-                x,
-                445,
-                str(int(bool(bit & value)))
-            )
-
-        label(320, 560, "= " + str(value), 64)
-
-    else:
-        draw.polygon(
-            [
-                (25, 265),
-                (80, 265),
-                (147, 195),
-                (147, 445),
-                (80, 375),
-                (25, 375)
-            ],
-            fill=coral
-        )
-
-        u = 165 + 10 * math.sin(7 * t)
-
-        draw.line(
-            (u, 190, u, 450),
-            fill=gold,
-            width=9
-        )
-
-        for j in range(22):
-            x = (
-                206 + 18 * j
-                + 12 * math.sin(t * 7 - j * 0.56)
-            )
-
-            for y in range(230, 430, 30):
-                disk(x, y, 5, mint)
-
-    return image
-
-
-@lru_cache(maxsize=128)
-def get_font(telugu, size):
-    path = TELUGU_FONT if telugu else ENGLISH_FONT
-
-    return ImageFont.truetype(path, size)
+    return float(result.decode().strip())
 
 
 def font_for(word, size):
     telugu = any(
-        "\u0c00" <= character <= "\u0c7f"
-        for character in word
+        "\u0c00" <= ch <= "\u0c7f"
+        for ch in word
     )
 
-    return get_font(telugu, size)
+    path = TELUGU_FONT if telugu else ENGLISH_FONT
+    return ImageFont.truetype(path, size)
 
 
-def draw_text(draw, text, width, height, size):
-    words = text.split()
+def draw_text(draw, value, width, top, height, size):
+    words = value.split()
 
-    for current_size in range(size, 11, -2):
+    for current_size in range(size, 13, -2):
         lines = []
         line = []
         line_width = 0
-
-        gap = current_size * 0.28
+        gap = current_size * 0.30
 
         for word in words:
             font = font_for(word, current_size)
+            length = draw.textlength(word, font=font)
 
-            length = draw.textlength(
-                word,
-                font=font
-            )
-
-            if (
-                line
-                and line_width + length + gap
-                > width - 45
-            ):
+            if line and line_width + gap + length > width - 110:
                 lines.append(line)
                 line = []
                 line_width = 0
 
             line.append((word, font, length))
-
             line_width += length + gap
 
         if line:
             lines.append(line)
 
-        spacing = int(current_size * 1.65)
+        spacing = int(current_size * 1.7)
 
         if len(lines) * spacing > height:
             continue
 
         if any(
-            length > width - 40
+            length > width - 110
             for line in lines
-            for word, font, length in line
+            for _, _, length in line
         ):
             continue
 
-        y = (height - len(lines) * spacing) // 2
+        y = top + (height - len(lines) * spacing) // 2
 
         for line in lines:
-            length = sum(x[2] for x in line)
-
+            length = sum(item[2] for item in line)
             length += gap * (len(line) - 1)
 
             x = (width - length) / 2
@@ -986,8 +238,8 @@ def draw_text(draw, text, width, height, size):
                     (x, y + spacing * 0.73),
                     word,
                     font=font,
-                    fill="white",
-                    anchor="ls"
+                    anchor="ls",
+                    fill="white"
                 )
 
                 x += word_width + gap
@@ -996,195 +248,354 @@ def draw_text(draw, text, width, height, size):
 
         return
 
+    raise ValueError("Text too long")
 
-@lru_cache(maxsize=64)
-def text_card(text, width, height, size):
-    image = Image.new(
-        "RGBA",
-        (width, height)
-    )
 
-    draw_text(
-        ImageDraw.Draw(image),
-        text,
-        width,
-        height,
-        size
-    )
+from functools import lru_cache
 
-    return image
+CATEGORIES = ["Indian temples and architecture", "women's everyday hygiene",
+              "animals", "Indian Army disaster relief", "men's mental wellbeing",
+              "Indian traditions and devotion", "everyday technology",
+              "women's mental wellbeing", "nature", "space science"]
 
+def illustrations(item):
+    """Ask for drawing data only. No generated code is ever executed."""
+    import os
+    prompt = (
+        "Design four clear distinct flat vector illustrations for these four lines. "
+        "Depict the actual subject or a precise visual analogy. No text, symbols of violence, "
+        "nudity or graphic content. Use respectful objects for health. "
+        "Return JSON object with key drawings, array of four scenes. Each scene is an array "
+        "of 8 to 16 overlapping shapes in back-to-front order. Artboard 100 by 100, "
+        "origin top left. Subject large and centered, dark background already provided. "
+        "Use bright contrasting hex colors. Each shape is one array, exactly like "
+        '["ellipse","#ffcc44",10,20,90,80] or ["rect","#228844",5,5,95,12] '
+        'using bounding corners or ["poly","#ff8855",20,20,80,50,20,80] using vertices. '
+        "Group the last two shapes as moving details. "
+        + json.dumps([item["topic"],item["hook"],*item["facts"]],ensure_ascii=False))
+    req = urllib.request.Request(
+        "https://generativelanguage.googleapis.com/v1beta/"+item["_model"]+":generateContent",
+        data=json.dumps({"contents":[{"parts":[{"text":prompt}]}],
+                         "generationConfig":{"responseMimeType":"application/json"}}).encode(),
+        headers={"x-goog-api-key":os.environ["GEMINI_API_KEY"],"Content-Type":"application/json"})
+    with urllib.request.urlopen(req,timeout=65) as response:
+        parts=json.load(response)["candidates"][0]["content"]["parts"]
+    scenes=json.loads("".join(p.get("text","") for p in parts if not p.get("thought")))["drawings"]
+    if len(scenes)!=4:
+        raise ValueError("Incomplete storyboard")
+    for scene in scenes:
+        if not 4<=len(scene)<=32:
+            raise ValueError("Invalid drawing")
+        for kind,color,*points in scene:
+            if not re.fullmatch("#[a-fA-F0-9]{6}",color):
+                raise ValueError("Invalid color")
+            if not ((kind in ("rect","ellipse") and len(points)==4) or
+                    (kind=="poly" and 6<=len(points)<=60 and len(points)%2==0)):
+                raise ValueError("Invalid shape")
+            if not all(isinstance(p,(int,float)) and 0<=p<=100 for p in points):
+                raise ValueError("Invalid points")
+    return scenes
+
+def painted(shapes,t):
+    im=Image.new("RGBA",(640,640))
+    d=ImageDraw.Draw(im)
+    for i,(kind,color,*coords) in enumerate(shapes):
+        offset=8*math.sin(t*4) if i>=len(shapes)-2 else 0
+        pts=[(round(20+x*6),round(20+y*6+offset)) for x,y in zip(coords[::2],coords[1::2])]
+        if kind=="poly":
+            d.polygon(pts,fill=color)
+        else:
+            (a,b),(c,e)=pts
+            box=(min(a,c),min(b,e),max(a,c),max(b,e))
+            (d.ellipse if kind=="ellipse" else d.rectangle)(box,fill=color)
+    return im
+
+# Original animated visual explainers when both remote visual sources fail.
+BACKUPS=[
+ ("Pendulum length","Pendulum","రెండు ఉయ్యాలల్లో ఏది వేగంగా ఊగుతుంది?",
+  ["రెండింటినీ ఒకే చిన్న angle నుంచి వదిలామని ఊహించండి.",
+   "చిన్న తాడున్న ఉయ్యాల ముందే ఒక round పూర్తి చేస్తుంది.",
+   "తాడు పొడవు నాలుగు రెట్లయితే, ఒక round కి దాదాపు రెట్టింపు time పడుతుంది."]),
+ ("Solar eclipse alignment","Solar eclipse","చిన్న Moon అంత పెద్ద Sun ని ఎలా కప్పేస్తుంది?",
+  ["సూర్యుడు చాలా పెద్దవాడు. కానీ మనకి చాలా దూరంలో ఉన్నాడు.",
+   "చంద్రుడు దగ్గరగా ఉండటంతో రెండూ ఆకాశంలో దాదాపు ఒకే size లో కనిపిస్తాయి.",
+   "చంద్రుడు మధ్యలోకి వచ్చి సూర్యుడిని కప్పినప్పుడు, దాని నీడ పడే చోట solar eclipse కనిపిస్తుంది."]),
+ ("Binary counting","Binary","మూడు లైట్లతో ఎనిమిది numbers చూపించగలమా?",
+  ["కుడి నుంచి ఒక్కో light విలువ ఒకటి, రెండు, నాలుగు అనుకుందాం.",
+   "మొదటి లైట్, చివరి లైట్ వెలిగితే నాలుగు ప్లస్ ఒకటి, అంటే ఐదు.",
+   "అన్నీ ఆఫ్ అయితే సున్నా. అన్నీ ఆన్ అయితే ఏడు. మొత్తం ఎనిమిది combinations."]),
+ ("Sound vibration","Sound Waves","పాట మన చెవి దాకా ఎలా వస్తుంది?",
+  ["స్పీకర్‌లో ఒక పలుచని పొర ముందుకీ వెనక్కీ వేగంగా కదులుతుంది.",
+   "దగ్గర్లో గాలి కణాలు ఒకదానికొకటి దగ్గరవుతూ, మళ్ళీ దూరమవుతాయి.",
+   "ఈ pressure మార్పులు wave లా మన చెవి వరకు ప్రయాణిస్తాయి. అదే sound."])
+]
+
+def backup(history):
+    used=[str(x).casefold().strip() for x in history]
+    for j in range(len(BACKUPS)):
+        k=(TODAY.toordinal()+j)%len(BACKUPS)
+        topic,name,hook,facts=BACKUPS[k]
+        if topic.casefold() not in used:
+            return dict(topic=topic,name=name,hook=hook,facts=facts),[(k,i) for i in range(4)]+["end"],[]
+    raise RuntimeError("All offline stories used and remote services unavailable. Avoiding a duplicate.")
+
+def diagram(k,t,i):
+    im=Image.new("RGBA",(640,640))
+    d=ImageDraw.Draw(im)
+    gold,red,mint,ink,cream="#FFCD53","#FF664C","#6FE7B7","#201C31","#FFF3D4"
+    sin,cos,pi=math.sin,math.cos,math.pi
+    beat=int(t/1.6)%2
+    def dot(x,y,r,c):
+        d.ellipse((x-r,y-r,x+r,y+r),fill=c)
+    def box(a,b,c,e,r,color):
+        d.rounded_rectangle((a,b,c,e),r,fill=color)
+    def label(x,y,s,size=38,color=cream):
+        d.text((x,y),s,fill=color,anchor="mm",font=ImageFont.truetype(ENGLISH_FONT,size))
+    def rays(x,y,r,n):
+        for j in range(n):
+            a=j*2*pi/n+t*.28
+            d.line([(x+cos(a)*b,y+sin(a)*b) for b in (r,r+14+10*sin(t*5+j))],gold,6)
+    def wave(x,y):
+        for j in range(4):
+            r=24+(j*43+t*91)%172
+            d.arc((x-r,y-r,x+r,y+r),-44,44,[cream,mint,gold,red][j],10)
+    def ear(x,y):
+        # Curved ear outline with an inner fold, lobe and ear canal.
+        dot(x,y-53,111,red)
+        dot(x,y+65,72,red)
+        box(x-85,y-65,x+86,y+69,45,red)
+        dot(x,y-53,91,"#FFB080")
+        dot(x,y+61,55,"#FFB080")
+        box(x-65,y-50,x+68,y+65,33,"#FFB080")
+        d.arc((x-68,y-122,x+70,y+17),170,400,ink,13)
+        d.arc((x-46,y-66,x+28,y+40),-80,125,ink,13)
+        dot(x-39,y+11,16,ink)
+    if i==4:
+        for j in range(26):
+            a=j*2*pi/26+t*.25
+            r=202+28*sin(j*7+t*4)
+            dot(320+r*cos(a),274+r*sin(a),6+j%5,[red,gold,mint][j%3])
+        dot(320,274,173,ink)
+        dot(320,274,150,gold)
+        label(320,257,"?",204,ink)
+        box(95,464,545,572,48,red)
+        label(320,516,"SUBSCRIBE",42)
+        if beat:
+            # The animation invites the viewer, without suggesting a subscription was made.
+            box(95,464,545,572,48,ink)
+            label(320,516,"FACTBURST DAILY",36)
+    elif k==3:
+        if i==0 and not beat:
+            box(159,68,503,579,49,red)
+            box(139,50,483,559,49,ink)
+            for y,r in [(161,76),(377,142)]:
+                for a,c in [(r,cream),(r-7,ink),(r-20,gold),(r-30,red),(r*.42+7*sin(t*10),ink)]:
+                    dot(311,y,a,c)
+                dot(311,y,r*.21,mint)
+            for j in range(6):
+                h=18+22*(1+sin(j+t*8))
+                for x in (108-j*15,513+j*15):
+                    box(x,377-h,x+9,377+h,4,mint)
+        elif i==0:
+            for j in range(25):
+                h=20+155*abs(sin(j*.38+5*t))*sin(pi*j/25)
+                box(37+j*23,310-h,51+j*23,310+h,7,[mint,gold,red][j%3])
+            label(320,554,"SOUND",46)
+        elif i==1:
+            x=405+int(34*sin(t*8))
+            box(55,218,190,412,25,ink)
+            box(96,240,220,389,16,gold)
+            d.polygon([(187,257),(x,114),(x,516),(187,374)],red)
+            d.ellipse((x-41,115,x+41,515),fill=cream)
+            d.ellipse((x-26,146,x+26,484),fill=ink)
+            wave(x+6,315)
+            if beat:
+                d.line((190,552,486,552),mint,9)
+                for a,b in [(190,213),(486,463)]:
+                    d.polygon([(a,552),(b,534),(b,570)],mint)
+            else:
+                label(320,566,"VIBRATION")
+        elif i==2:
+            count=11 if beat else 21
+            for j in range(count):
+                x=55+j*530/(count-1)
+                dx=23*sin(6*t-x*.026)
+                for row in range(6 if beat else 10):
+                    y=156+row*(60 if beat else 34)
+                    if beat:
+                        dot(x,y,3,cream)
+                    dot(x+dx,y,14 if beat else 8,gold if cos(6*t-x*.026)>.35 else mint)
+            label(320,553,"AIR PARTICLES" if not beat else "BACK & FORTH")
+        else:
+            ear(471,316)
+            if beat:
+                for j in range(18):
+                    dot(45+j*17,320+38*sin(t*7-j*.53),7,mint)
+                dot(431,327,10+6*sin(t*8),gold)
+            else:
+                wave(114,317)
+                box(26,259,102,375,17,ink)
+                d.polygon([(65,278),(134,224),(134,410),(65,356)],red)
+            label(320,538,"HEARING" if beat else "PRESSURE WAVES")
+    elif k==0:
+        if i==3:
+            for j,(length,c) in enumerate([(115,mint),(460,gold)]):
+                y=192+223*j
+                box(64,y,64+length,y+30,14,c)
+                label(300,y-58,["1x length   1x time","4x length   2x time"][j],34)
+                dot(64+length*(1+cos(t*pi*(2-j)))/2,y+15,19,cream)
+        elif i==1:
+            d.line((320,72,320,494),cream,4)
+            for length,c in [(395,gold),(190,mint)]:
+                a=.45*cos(t*pi)
+                x,y=320+length*sin(a),72+length*cos(a)
+                d.line((320,72,x,y),c,8)
+                dot(x,y,35,c)
+            d.arc((204,-44,436,188),65,115,cream,6)
+            label(320,562,"SAME ANGLE")
+        else:
+            box(38,67,602,87,8,gold)
+            for j,(x,L,c) in enumerate([(158,104,mint),(444,416,red)]):
+                a=.28*cos(t*pi*(2-j))
+                u,v=x+L*sin(a),78+L*cos(a)
+                d.line((x,78,u,v),cream,6)
+                dot(u,v,33,c)
+                if i==2:
+                    label(x,562,str(int(t*(2-j)/2))+" rounds",30)
+                    d.arc((x-65,247,x+65,377),-90,-90+360*((t*(2-j)/2)%1),c,8)
+    elif k==1:
+        if i==0:
+            rays(215,310,167,22)
+            dot(215,310,149,gold)
+            dot(505,310,59,cream)
+            label(320,552,"SUN    vs    MOON")
+        elif i==1:
+            dot(42,310,145,gold)
+            d.line((202,310,530,310),cream,3)
+            dot(207+int(300*(t%2)/2),310,10,red)
+            dot(560,310,36,mint)
+            label(320,546,"DISTANCE")
+        elif i==2:
+            for x,c in [(165,gold),(477,cream)]:
+                dot(x,315,127,c)
+            label(320,544,"APPARENT SIZE")
+        else:
+            rays(320,320,193,28)
+            dot(320,320,181,gold)
+            dot(320+261*cos(t*1.14),320,183,ink)
+    else:
+        val=5 if i==2 else (0 if t<1.6 else 7) if i==3 else int(t*1.7)%8
+        if i==3:
+            for j in range(8):
+                x,y=125+360*(j//4),108+138*(j%4)
+                box(x-111,y-48,x+136,y+48,19,ink)
+                for n in range(3):
+                    dot(x-75+n*52,y,18,gold if j&(4>>n) else "#554659")
+                label(x+98,y,str(j),37,mint if int(4*t)%8==j else cream)
+        else:
+            for j,b in enumerate([4,2,1]):
+                x=130+j*190
+                if i==1:
+                    box(x-88,102,x+88,511,32,ink)
+                    label(x,186,str(b),66,gold)
+                dot(x,315,74,gold if b&val else ink)
+                if b&val:
+                    rays(x,315,78,8)
+                if i==0:
+                    box(x-32,378,x+32,421,8,cream)
+                else:
+                    label(x,453,str(int(bool(b&val))))
+            label(320,560,["= "+str(val),"4     2     1","4 + 1 = 5"][i],45)
+    return im
+
+def visuals(item):
+    slots=[None]*4
+    credits,used=[],set()
+    if not any(s in item.get("_category","").lower() for s in ("hygiene","wellbeing","health")):
+        for i,q in enumerate(item["visual_topics"][:4]):
+            if getattr(get_image,"blocked",False):
+                break
+            try:
+                pic,credit=get_image(q,used)
+                if pic is not None and len(credit.encode())<=830:
+                    pic.thumbnail((1400,1400))
+                    slots[i]=pic
+                    credits.append(credit)
+            except Exception as error:
+                print("Visual search:",type(error).__name__)
+    if None in slots:
+        try:
+            drawings=illustrations(item)
+            for i in range(4):
+                if slots[i] is None:
+                    slots[i]=drawings[i]
+        except Exception as error:
+            print("Illustrations unavailable:",type(error).__name__)
+            return None
+    # Compare actual subject images at low resolution, excluding overlays.
+    from PIL import ImageChops,ImageStat
+    seen=[]
+    for shot in slots:
+        im=shot if isinstance(shot,Image.Image) else painted(shot,0)
+        thumb=im.convert("RGB").resize((32,32))
+        if any(sum(ImageStat.Stat(ImageChops.difference(thumb,x)).mean)<16 for x in seen):
+            print("Repeated visual detected")
+            return None
+        seen.append(thumb)
+    return slots+["end"],credits
 
 @lru_cache(maxsize=12)
 def backdrop(index):
-    color1, color2 = PALETTES[
-        (TODAY.toordinal() + index)
-        % len(PALETTES)
-    ]
+    colors=[("#351631","#9c3d40"),("#102d27","#137568"),("#392342","#94455c"),
+            ("#292038","#8c5728"),("#371d31","#893945")]
+    a,b=colors[index%5]
+    im=Image.new("RGB",(1,2))
+    im.putpixel((0,0),tuple(bytes.fromhex(a[1:])))
+    im.putpixel((0,1),tuple(bytes.fromhex(b[1:])))
+    return im.resize((720,1280))
 
-    image = Image.new("RGB", (1, 2))
+@lru_cache(maxsize=64)
+def card(s,width,height,size):
+    im=Image.new("RGBA",(width,height))
+    draw_text(ImageDraw.Draw(im),s,width,0,height,size)
+    return im
 
-    image.putpixel(
-        (0, 0),
-        tuple(bytes.fromhex(color1[1:]))
-    )
-
-    image.putpixel(
-        (0, 1),
-        tuple(bytes.fromhex(color2[1:]))
-    )
-
-    return image.resize(
-        (WIDTH, HEIGHT)
-    )
-
-
-def frame(item, caption, visual, t, index):
-    background = backdrop(index).copy()
-
-    draw = ImageDraw.Draw(background)
-
-    for j in range(3):
-        radius = (
-            235 + 47 * j
-            + int(14 * math.sin(t * 2 + j))
-        )
-
-        draw.ellipse(
-            (
-                360-radius,
-                555-radius,
-                360+radius,
-                555+radius
-            ),
-            outline="#BC916F",
-            width=2
-        )
-
-    if isinstance(visual, Image.Image):
-        art = visual
-
-    elif isinstance(visual, int):
-        art = diagram(visual, t, index)
-
+def frame(item, caption, photo, w, h, t, index):
+    bg=backdrop(index).copy()
+    d=ImageDraw.Draw(bg)
+    for j in range(0 if isinstance(photo,tuple) or index==4 else 3):
+        r=235+47*j+int(14*math.sin(t*2+j))
+        d.ellipse((360-r,555-r,360+r,555+r),outline="#bc916f",width=2)
+    if isinstance(photo,Image.Image):
+        art=photo
+    elif photo=="end":
+        art=diagram(-1,t,4)
+    elif isinstance(photo,tuple):
+        art=diagram(photo[0],t,photo[1])
     else:
-        art = painted(visual, t)
-
-    scale = (
-        1
-        + 0.075 * math.sin(1.7 * t + index)
-        + 0.045 * (int(t / 2) % 2)
-    )
-
-    picture = ImageOps.contain(
-        art,
-        (
-            int(666 * scale),
-            int(660 * scale)
-        ),
-        Image.Resampling.BILINEAR
-    )
-
-    position = (
-        (WIDTH - picture.width) // 2
-        + int(13 * math.sin(t * 1.9)),
-        555 - picture.height // 2
-        + int(11 * math.cos(2 * t))
-    )
-
-    background.paste(
-        picture,
-        position,
-        picture if picture.mode == "RGBA" else None
-    )
-
-    draw = ImageDraw.Draw(background)
-
-    draw.text(
-        (360, 64),
-        "FACTBURST DAILY",
-        font=get_font(False, 25),
-        fill="#FFE197",
-        anchor="mm"
-    )
-
+        art=painted(photo,t)
+    scale=1+.075*math.sin(1.7*t+index)+.045*(int(t/2)%2)
+    pic=ImageOps.contain(art,(int(666*scale),int(660*scale)),Image.Resampling.BILINEAR)
+    xy=((w-pic.width)//2+int(13*math.sin(t*1.9)),555-pic.height//2+int(11*math.cos(2*t)))
+    bg.paste(pic,xy,pic if pic.mode=="RGBA" else None)
+    d.text((360,64),"FACTBURST DAILY",font=ImageFont.truetype(ENGLISH_FONT,25),fill="#ffe197",anchor="mm")
     for j in range(5):
-        draw.rounded_rectangle(
-            (
-                75 + j * 115,
-                90,
-                181 + j * 115,
-                96
-            ),
-            3,
-            fill=(
-                "#FFDB7C"
-                if j <= index
-                else "#806A70"
-            )
-        )
-
-    draw.rounded_rectangle(
-        (28, 912, 628, 1110),
-        28,
-        fill="#191525"
-    )
-
-    title = text_card(
-        item["name"],
-        720,
-        100,
-        40
-    )
-
-    subtitles = text_card(
-        caption,
-        600,
-        190,
-        45
-    )
-
-    background.paste(
-        title,
-        (0, 100),
-        title
-    )
-
-    background.paste(
-        subtitles,
-        (28, 916),
-        subtitles
-    )
-
-    return background
-
+        d.rounded_rectangle((75+j*115,90,181+j*115,96),3,fill="#ffdb7c" if j<=index else "#806a70")
+    d.rounded_rectangle((28,912,628,1110),28,fill="#191525")
+    for layer,pos in [(card(("FACTBURST" if index==4 else item["name"]),720,100,40),(0,100)),(card(caption,600,190,45),(28,916))]:
+        bg.paste(layer,pos,layer)
+    return bg
 
 async def create_voice(text, filename):
-    text = re.sub(
-        r"(?i)(Voyager|వాయేజర్|వోయేజర్)\s*1\b",
-        "వాయేజర్ వన్",
-        text
-    )
-
-    text = text.replace(
-        "1977",
-        "పంతొమ్మిది వందల డెబ్బై ఏడు"
-    )
-
-    text = re.sub(
-        r"(?i)\bNASA\b",
-        "నాసా",
-        text
-    )
-
+    import edge_tts
+    text = re.sub(r"(?i)(Voyager|వాయేజర్|వోయేజర్)\s*[-–]?\s*1\b", "వాయేజర్ వన్", text)
+    text = re.sub(r"(?<!\d)1977(?!\d)", "పంతొమ్మిది వందల డెబ్బై ఏడు", text)
+    text = re.sub(r"(?i)\bNASA\b", "నాసా", text)
     for attempt in range(4):
         try:
             await asyncio.wait_for(
                 edge_tts.Communicate(
-                    text,
-                    VOICE,
-                    rate="+4%",
-                    pitch="+2Hz"
+                    text, VOICE, rate="+5%", pitch="+2Hz"
                 ).save(filename),
                 timeout=90
             )
@@ -1193,53 +604,29 @@ async def create_voice(text, filename):
                 return
 
         except Exception as error:
-            print(
-                "Voice retry:",
-                type(error).__name__,
-                flush=True
-            )
+            print("Voice retry:", type(error).__name__)
 
         await asyncio.sleep(3 * (attempt + 1))
 
     raise RuntimeError("Voice generation failed")
 
 
-def duration(filename):
-    result = subprocess.check_output([
-        "ffprobe",
-        "-v", "error",
-        "-show_entries", "format=duration",
-        "-of", "csv=p=0",
-        filename
-    ])
-
-    return float(result.decode().strip())
-
-
-def run(*args):
-    subprocess.run(args, check=True)
-
-
-async def render(item, scenes, visuals):
+async def render(item, scenes, photos, kind, w, h):
     files = []
 
     for index, narration in enumerate(scenes):
         print(
-            f"Rendering scene {index+1}/{len(scenes)}",
+            f"{kind} scene {index+1}/{len(scenes)}",
             flush=True
         )
 
-        audio = f"scene_{index}.mp3"
-        video = f"scene_{index}.mp4"
+        audio = f"{kind}_{index}.mp3"
+        video = f"{kind}_{index}.mp4"
 
         await create_voice(narration, audio)
 
         voice_seconds = duration(audio)
-
-        seconds = voice_seconds + (
-            0.45 if narration.endswith("?")
-            else 0.25
-        )
+        seconds = voice_seconds + (0.55 if narration.rstrip().endswith("?") else 0.30)
 
         words = narration.split()
 
@@ -1249,12 +636,10 @@ async def render(item, scenes, visuals):
         ]
 
         process = subprocess.Popen([
-            "ffmpeg",
-            "-y",
-            "-loglevel", "error",
+            "ffmpeg", "-y", "-loglevel", "error",
             "-f", "rawvideo",
             "-pixel_format", "rgb24",
-            "-video_size", "720x1280",
+            "-video_size", f"{w}x{h}",
             "-framerate", str(FPS),
             "-i", "-",
             "-i", audio,
@@ -1274,181 +659,95 @@ async def render(item, scenes, visuals):
                 t = n / FPS
 
                 part = min(
-                    len(captions) - 1,
-                    int(
-                        t / voice_seconds
-                        * len(words)
-                    ) // 5
+                    len(captions)-1,
+                    int(t / voice_seconds * len(words)) // 5
                 )
 
                 picture = frame(
-                    item,
-                    captions[part],
-                    visuals[index],
-                    t,
-                    index
-                )
+                        item, captions[part],
+                        photos[index], w, h, t, index
+                    ).tobytes()
 
-                process.stdin.write(
-                    picture.tobytes()
-                )
+                process.stdin.write(picture)
 
         finally:
             process.stdin.close()
             result = process.wait()
 
         if result != 0:
-            raise RuntimeError("Rendering failed")
+            raise RuntimeError("Video rendering failed")
 
         files.append(video)
 
-    listing = Path("short_list.txt")
+    listing = Path(f"{kind}_list.txt")
 
     listing.write_text(
-        "\n".join(
-            f"file '{filename}'"
-            for filename in files
-        ),
+        "\n".join(f"file '{f}'" for f in files),
         encoding="utf-8"
     )
 
     run(
-        "ffmpeg",
-        "-y",
-        "-loglevel", "error",
-        "-f", "concat",
-        "-safe", "0",
+        "ffmpeg", "-y", "-loglevel", "error",
+        "-f", "concat", "-safe", "0",
         "-i", str(listing),
         "-c", "copy",
         "-movflags", "+faststart",
-        "short.mp4"
+        f"{kind}.mp4"
     )
-
-    seconds = duration("short.mp4")
-
-    if seconds > 59:
-        ratio = seconds / 58
-
-        if ratio > 1.35:
-            raise RuntimeError(
-                "Narration too long for clear speech"
-            )
-
-        run(
-            "ffmpeg",
-            "-y",
-            "-loglevel", "error",
-            "-i", "short.mp4",
-            "-vf", f"setpts=PTS/{ratio}",
-            "-af", f"atempo={ratio}",
-            "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-c:a", "aac",
-            "scaled.mp4"
-        )
-
-        Path("scaled.mp4").replace("short.mp4")
 
 
 async def main():
     history = load_history()
-
-    print("Today's category:", CATEGORY, flush=True)
-
+    import sys
+    if "--sound-preview" in sys.argv:
+        topic,name,hook,facts=BACKUPS[3]
+        item=dict(topic=topic,name=name,hook=hook,facts=facts)
+        photos=[(3,i) for i in range(4)]+["end"]
+        scenes=[hook,*facts,"నచ్చితే FactBurst Daily ని subscribe చేసుకోండి."]
+        p=subprocess.Popen(["ffmpeg","-y","-loglevel","error","-f","rawvideo","-pix_fmt","rgb24","-s","720x1280","-r",str(FPS),"-i","-","-an","-c:v","libx264","-pix_fmt","yuv420p","-movflags","+faststart","FactBurst-scenes.mp4"],stdin=subprocess.PIPE)
+        for i,scene in enumerate(scenes):
+            words=scene.split()
+            parts=[" ".join(words[n:n+5]) for n in range(0,len(words),5)]
+            for n in range(FPS*3):
+                p.stdin.write(frame(item,parts[n*len(parts)//(FPS*3)],photos[i],720,1280,n/FPS,i).tobytes())
+        p.stdin.close()
+        if p.wait():
+            raise RuntimeError("Preview failed")
+        return
     try:
         item = choose_topic(history)
-
-        result = collect_visuals(item)
-
-    except Exception as error:
-        print(
-            "Online content unavailable:",
-            type(error).__name__,
-            flush=True
-        )
-
+        result = visuals(item)
+    except Exception as exc:
+        print("Remote generation unavailable",type(exc).__name__,flush=True)
         result = None
-
     if result is None:
-        print(
-            "Using original animated backup",
-            flush=True
-        )
-
-        item, visuals, credits = backup_topic(history)
-
+        item, photos, credits = backup(history)
+        print("Using original offline animation",flush=True)
     else:
-        visuals, credits = result
-
-    print(
-        "Selected topic:",
-        item["topic"],
-        flush=True
-    )
-
-    scenes = [
-        item["hook"],
-        *item["facts"],
-        "నచ్చితే FactBurst Daily ని subscribe చేసుకోండి."
-    ]
-
-    await render(
-        item,
-        scenes,
-        visuals
-    )
-
-    description = (
-        item["hook"]
-        + "\n\n"
-        + "#TeluguFacts #FactBurstDaily #Shorts"
-    )
-
-    if credits:
-        description += (
-            "\n\nImage credits:\n"
-            + "\n".join(credits)
-        )
-
-    description = description.replace(
-        "<", "("
-    ).replace(
-        ">", ")"
-    )
-
-    if len(description.encode()) > 5000:
-        raise RuntimeError(
-            "Image credits exceed description limit"
-        )
-
+        photos, credits = result
+    print("Selected topic",item["topic"],flush=True)
+    scenes = [item["hook"], *item["facts"], "నచ్చితే FactBurst Daily ని subscribe చేసుకోండి."]
+    await render(item, scenes, photos, "short", 720, 1280)
+    seconds = duration("short.mp4")
+    if seconds > 59:
+        ratio = seconds / 58
+        if ratio > 1.35:
+            raise RuntimeError("Narration too long for clear speech")
+        run("ffmpeg","-y","-loglevel","error","-i","short.mp4",
+            "-vf",f"setpts=PTS/{ratio}","-af",f"atempo={ratio}",
+            "-c:v","libx264","-preset","veryfast","-c:a","aac","scaled.mp4")
+        Path("scaled.mp4").replace("short.mp4")
     metadata = {
         "topic": item["topic"],
         "title": item["hook"][:85],
-        "description": description
+        "description": item["hook"] + "\n#TeluguFacts #FactBurstDaily #Shorts" + ("\n\nImage credits:\n" + "\n".join(credits) if credits else "")
     }
-
-    Path("video_metadata.json").write_text(
-        json.dumps(
-            metadata,
-            ensure_ascii=False,
-            indent=2
-        ),
-        encoding="utf-8"
-    )
-
-    HISTORY.write_text(
-        json.dumps(
-            history + [item["topic"]],
-            ensure_ascii=False,
-            indent=2
-        ),
-        encoding="utf-8"
-    )
-
-    print(
-        "Short generated successfully!",
-        flush=True
-    )
+    metadata["description"]=metadata["description"].replace("<","(").replace(">",")")
+    if len(metadata["description"].encode()) > 5000:
+        raise RuntimeError("Image credits exceed YouTube description limit")
+    Path("video_metadata.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+    HISTORY.write_text(json.dumps(history + [item["topic"]], ensure_ascii=False, indent=2), encoding="utf-8")
+    print("Short generated successfully!")
 
 
 if __name__ == "__main__":
