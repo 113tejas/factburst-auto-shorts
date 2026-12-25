@@ -13,7 +13,7 @@ from io import BytesIO
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-VOICE = "te-IN-ShrutiNeural"
+VOICE = "te-IN-MohanNeural"
 FPS = 16
 LEAD_IN = 0.5
 CTA = "More quick facts కోసం FactBurst Daily ని subscribe చేయండి."
