@@ -1,13 +1,13 @@
-
 name: FactBurst Video Automation
 
 on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Upload both videos publicly after generation
+        description: Upload Short publicly
         type: boolean
-        default: true
+        default: false
+
   schedule:
     - cron: '30 3 * * *'
 
@@ -21,118 +21,93 @@ concurrency:
 jobs:
   daily:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
 
     env:
       TZ: Asia/Kolkata
       PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
 
-      - name: Check daily publishing record
+      - name: Prevent duplicate daily uploads
         run: |
           if [ "$PUBLISH" = true ] && [ "$(cat last_upload_day.txt 2>/dev/null || true)" = "$(date +%F)" ]; then
-            echo "Already reserved today. Check YouTube Studio before retrying."
+            echo "Today's upload already reserved."
             echo "SKIP=true" >> "$GITHUB_ENV"
           fi
 
-      - name: Prepare tools
+      - name: Install dependencies
         if: env.SKIP != 'true'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y ffmpeg fonts-noto-core python3-venv libraqm0
+          sudo apt-get install -y ffmpeg fonts-noto-core fonts-dejavu-core python3-venv libraqm0
           python3 -m venv .venv
           .venv/bin/pip install edge-tts Pillow google-api-python-client google-auth
 
-      - name: Create both videos
+      - name: Generate YouTube Short
         if: env.SKIP != 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: .venv/bin/python generate_video.py
+        run: |
+          .venv/bin/python generate_video.py
 
-      - uses: actions/upload-artifact@v4
+      - name: Validate Short
         if: env.SKIP != 'true'
+        run: |
+          .venv/bin/python - <<'PY'
+          import subprocess
+          import json
+          from pathlib import Path
+
+          assert Path("short.mp4").stat().st_size > 0
+
+          data = json.loads(subprocess.check_output([
+              "ffprobe", "-v", "error",
+              "-show_streams", "-show_format",
+              "-of", "json", "short.mp4"
+          ]))
+
+          duration = float(data["format"]["duration"])
+          video = next(s for s in data["streams"] if s["codec_type"] == "video")
+
+          assert 0 < duration <= 60, "Invalid Short duration"
+          assert video["height"] > video["width"], "Video must be vertical"
+          assert any(s["codec_type"] == "audio" for s in data["streams"]), "Missing audio"
+
+          print("Short validation successful")
+          PY
+
+      - name: Save video preview
+        if: env.SKIP != 'true'
+        uses: actions/upload-artifact@v4
         with:
-          name: FactBurst-preview
+          name: FactBurst-Short-preview
           retention-days: 2
           path: |
             short.mp4
-            long.mp4
             video_metadata.json
 
-      - name: Reserve date and record topic before uploading
+      - name: Reserve daily upload
         if: env.SKIP != 'true' && env.PUBLISH == 'true'
         run: |
           date +%F > last_upload_day.txt
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- topic_history.json last_upload_day.txt
-          git commit -m "Record FactBurst topic and publishing date"
+
+          git add topic_history.json last_upload_day.txt
+          git commit -m "Record daily FactBurst topic and upload date"
           git push
 
-      - name: Upload both videos to YouTube
+      - name: Upload Short to YouTube
         if: env.SKIP != 'true' && env.PUBLISH == 'true'
         env:
           YOUTUBE_AUTH_JSON: ${{ secrets.YOUTUBE_OAUTH_JSON }}
         run: |
-          .venv/bin/python - <<'PY'
-          import json
-          import os
-          from google.oauth2.credentials import Credentials
-          from google.auth.transport.requests import Request
-          from googleapiclient.discovery import build
-          from googleapiclient.http import MediaFileUpload
-
-          auth = Credentials.from_authorized_user_info(
-              json.loads(os.environ["YOUTUBE_AUTH_JSON"])
-          )
-          auth.refresh(Request())
-
-          yt = build("youtube", "v3", credentials=auth)
-
-          with open("video_metadata.json", encoding="utf-8") as f:
-              data = json.load(f)
-
-          private = []
-
-          for kind, suffix in [("short", " #Shorts"), ("long", "")]:
-              body = {
-                  "snippet": {
-                      "title": data["title"][:100-len(suffix)] + suffix,
-                      "description": data["description"][:1200],
-                      "categoryId": "27",
-                      "defaultLanguage": "te"
-                  },
-                  "status": {
-                      "privacyStatus": "public",
-                      "selfDeclaredMadeForKids": False
-                  }
-              }
-
-              result = yt.videos().insert(
-                  part="snippet,status",
-                  body=body,
-                  media_body=MediaFileUpload(
-                      kind + ".mp4",
-                      mimetype="video/mp4",
-                      resumable=True
-                  )
-              ).execute()
-
-              visibility = result.get("status", {}).get("privacyStatus")
-              print(kind, result["id"], visibility)
-
-              if visibility != "public":
-                  private.append(kind)
-
-          if private:
-              raise SystemExit(
-                  "Check visibility in Studio: " + ", ".join(private)
-              )
-
-          print("Both videos uploaded successfully!")
-          PY
+          .venv/bin/python upload_youtube.py short.mp4
