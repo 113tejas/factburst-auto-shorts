@@ -1,64 +1,76 @@
-
 import os
-import json
 import sys
+import json
+from pathlib import Path
+
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
-# YouTube authentication
-auth_data = json.loads(os.environ["YOUTUBE_AUTH_JSON"])
-credentials = Credentials.from_authorized_user_info(
-    auth_data,
-    scopes=["https://www.googleapis.com/auth/youtube.upload"]
-)
 
-if credentials.expired and credentials.refresh_token:
-    credentials.refresh(Request())
+def main():
+    video = Path(sys.argv[1] if len(sys.argv) > 1 else "short.mp4")
 
-youtube = build("youtube", "v3", credentials=credentials)
+    if not video.is_file():
+        raise FileNotFoundError(video)
 
-# Generated video
-video_file = sys.argv[1]
+    metadata = json.loads(
+        Path("video_metadata.json").read_text(encoding="utf-8")
+    )
 
-if not os.path.isfile(video_file):
-    raise FileNotFoundError(video_file)
+    credentials = Credentials.from_authorized_user_info(
+        json.loads(os.environ["YOUTUBE_AUTH_JSON"])
+    )
 
-# Video details
-title = os.getenv("VIDEO_TITLE", "Amazing Telugu Facts #Shorts")
-description = os.getenv(
-    "VIDEO_DESCRIPTION",
-    "Discover interesting facts with FactBurst Daily!\n"
-    "#TeluguFacts #FactBurstDaily #Shorts"
-)
+    if not credentials.valid:
+        credentials.refresh(Request())
 
-request = youtube.videos().insert(
-    part="snippet,status",
-    body={
+    youtube = build(
+        "youtube", "v3", credentials=credentials
+    )
+
+    suffix = " #Shorts"
+    title = metadata["title"].strip()
+    if not title.endswith(suffix):
+        title = title[:100 - len(suffix)] + suffix
+
+    body = {
         "snippet": {
-            "title": title,
-            "description": description,
-            "tags": ["Telugu Facts", "FactBurst Daily", "Shorts"],
-            "categoryId": "27"
+            "title": title[:100],
+            "description": metadata["description"][:5000],
+            "categoryId": "27",
+            "defaultLanguage": "te"
         },
         "status": {
             "privacyStatus": "public",
             "selfDeclaredMadeForKids": False
         }
-    },
-    media_body=MediaFileUpload(
-        video_file,
-        mimetype="video/mp4",
-        resumable=True
+    }
+
+    request = youtube.videos().insert(
+        part="snippet,status",
+        body=body,
+        media_body=MediaFileUpload(
+            str(video),
+            mimetype="video/mp4",
+            resumable=True
+        )
     )
-)
 
-response = request.execute()
-print("Video uploaded successfully!")
-print("https://www.youtube.com/watch?v=" + response["id"])
+    response = request.execute()
 
-response = request.execute()
+    video_id = response["id"]
+    visibility = response.get("status", {}).get("privacyStatus")
 
-print("Video uploaded successfully!")
-print("https://www.youtube.com/watch?v=" + response["id"])
+    print(f"Video: https://youtu.be/{video_id}")
+    print(f"Visibility: {visibility}")
+
+    if visibility != "public":
+        raise RuntimeError("Check visibility in YouTube Studio.")
+
+    print("Short uploaded successfully!")
+
+
+if __name__ == "__main__":
+    main()
