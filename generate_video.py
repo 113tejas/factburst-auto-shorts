@@ -67,24 +67,18 @@ def choose_topic(history):
     if not names:
         raise RuntimeError("No compatible Gemini Flash text model found")
     prompt = (
-        "Create a fresh educational topic for FactBurst Daily, "
-        "a Telugu interesting facts YouTube channel covering history, geography, inventions, culture, nature, science and everyday life. Choose a varied category. "
-        "Avoid these previously used topics: "
+        "Create a Telugu-English educational YouTube Short for FactBurst Daily. "
+        "Choose a fresh visually rich topic from history, animals, space, geography, "
+        "technology, inventions, culture or science. Avoid: "
         + json.dumps(history, ensure_ascii=False)
-        + "\nReturn only JSON with these fields: "
-        "topic, name, hook, facts, visual_topics. visual_topics must be exactly three English Wikipedia article titles, one directly relevant to each fact. "
-        "Topic must be an English Wikipedia article title. "
-        "Name must be short. "
-        "Hook must be a natural, engaging Telugu question. "
-        "Facts must contain 3 accurate, distinct sentences "
-        "in conversational Telugu mixed with English. "
-        "Avoid awkward translations and unverified claims. "
-        "Write like a friendly Telugu YouTube storyteller speaking to a friend. "
-        "Use short natural spoken sentences, commas for breathing pauses, "
-        "and familiar Telugu words. Use English only where it sounds natural. "
-        "Connect successive facts naturally without repeating introductions. "
-        "Spell numbers and years in spoken Telugu and foreign names phonetically. "
-        "For example, వాయేజర్ వన్ and పంతొమ్మిది వందల డెబ్బై ఏడు. Keep topic in English."
+        + "\nReturn JSON: topic, name, hook, facts, visual_topics. "
+        "Topic must be an English Wikipedia article title. Name must be short. "
+        "Write a compelling natural Telugu hook and exactly three short facts. "
+        "Keep total narration under 75 words. Avoid disputed claims and exaggeration. "
+        "Use conversational Telugu with natural English, spell years in spoken Telugu. "
+        "visual_topics must contain five English Wikimedia Commons image search phrases, "
+        "one for the hook, each of the three facts, and the ending. "
+        "Choose concrete, directly relevant subjects with available photographs or historical art."
     )
 
     payload = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7}}
@@ -103,9 +97,9 @@ def choose_topic(history):
             facts = item.get("facts", [])
             if not isinstance(facts, list) or len(facts) != 3 or not all(isinstance(f, str) and f.strip() for f in facts):
                 raise ValueError("Invalid facts")
-            visuals = item.get("visual_topics")
-            if not isinstance(visuals, list) or len(visuals) != 3 or not all(isinstance(v, str) and v.strip() for v in visuals):
-                raise ValueError("Invalid visual topics")
+            queries = item.get("visual_topics", [])
+            if not isinstance(queries, list) or len(queries) != 5 or not all(isinstance(q, str) and q.strip() for q in queries):
+                raise ValueError("Missing visual queries")
             print("New topic generated successfully", flush=True)
             return item
         except urllib.error.HTTPError as error:
@@ -115,88 +109,45 @@ def choose_topic(history):
     raise RuntimeError("No Gemini model generated a fresh topic; publishing stopped.")
 
 
-def get_image(topic):
+def get_image(query, used):
+    import html
+    headers = {"User-Agent": "FactBurstDaily/2.0 (https://github.com/113tejas/factburst-auto-shorts)"}
+    params = urllib.parse.urlencode({
+        "action": "query", "format": "json", "generator": "search",
+        "gsrsearch": query + " filetype:bitmap", "gsrnamespace": 6,
+        "gsrlimit": 20, "prop": "imageinfo",
+        "iiprop": "url|extmetadata", "iiurlwidth": 1000
+    })
     try:
-        params = urllib.parse.urlencode({
-            "action": "query",
-            "format": "json",
-            "prop": "pageimages",
-            "piprop": "original",
-            "pilicense": "free",
-            "redirects": 1,
-            "titles": topic
-        })
-
-        url = "https://en.wikipedia.org/w/api.php?" + params
-
-        headers = {
-            "User-Agent": (
-                "FactBurstDaily/1.0 "
-                "(https://github.com/113tejas/factburst-auto-shorts)"
-            )
-        }
-
-        request = urllib.request.Request(url, headers=headers)
-
-        with urllib.request.urlopen(request, timeout=20) as response:
-            data = json.load(response)
-
-        page = next(iter(data["query"]["pages"].values()))
-        image_url = page["original"]["source"]
-
-        filename = urllib.parse.unquote(
-            image_url.split("/")[-1]
-        )
-
-        license_params = urllib.parse.urlencode({
-            "action": "query",
-            "format": "json",
-            "prop": "imageinfo",
-            "iiprop": "extmetadata",
-            "titles": "File:" + filename
-        })
-
-        license_url = (
-            "https://commons.wikimedia.org/w/api.php?"
-            + license_params
-        )
-
-        request = urllib.request.Request(
-            license_url, headers=headers
-        )
-
-        with urllib.request.urlopen(request, timeout=20) as response:
-            license_data = json.load(response)
-
-        info = next(
-            iter(license_data["query"]["pages"].values())
-        )
-
-        metadata = info["imageinfo"][0]["extmetadata"]
-
-        license_name = metadata.get(
-            "LicenseShortName", {}
-        ).get("value", "").lower()
-
-        if license_name not in (
-            "public domain",
-            "cc0",
-            "cc0 1.0"
-        ):
-            return None
-
-        request = urllib.request.Request(
-            image_url, headers=headers
-        )
-
-        with urllib.request.urlopen(request, timeout=25) as response:
-            raw = response.read(15000000)
-
-        return Image.open(BytesIO(raw)).convert("RGB")
-
+        req = urllib.request.Request("https://commons.wikimedia.org/w/api.php?" + params, headers=headers)
+        with urllib.request.urlopen(req, timeout=35) as response:
+            pages = json.load(response).get("query", {}).get("pages", {})
+        for page in sorted(pages.values(), key=lambda p: p.get("index", 999)):
+            if page["pageid"] in used:
+                continue
+            info = page["imageinfo"][0]
+            meta = info.get("extmetadata", {})
+            license_name = meta.get("LicenseShortName", {}).get("value", "").lower()
+            if license_name not in ("public domain", "cc0", "cc0 1.0", "cc by 4.0", "cc by 3.0", "cc by 2.0"):
+                continue
+            try:
+                req = urllib.request.Request(info.get("thumburl") or info["url"], headers=headers)
+                with urllib.request.urlopen(req, timeout=25) as response:
+                    photo = Image.open(BytesIO(response.read(15000000))).convert("RGB")
+                if min(photo.size) < 300:
+                    continue
+                used.add(page["pageid"])
+                artist = html.unescape(re.sub(r"<[^>]+>", "", meta.get("Artist", {}).get("value", "Unknown")))
+                credit = f"{page['title']} — {artist}; {license_name}; {info['descriptionurl']}"
+                if license_name.startswith("cc by "):
+                    version = license_name.split()[-1]
+                    credit += f"; https://creativecommons.org/licenses/by/{version}/"
+                return photo, credit + "; cropped/animated"
+            except Exception as error:
+                print("Image candidate rejected:", error)
     except Exception as error:
-        print("Image fallback:", type(error).__name__)
-        return None
+        print("Commons search failed:", error)
+    return None, None
 
 
 def run(*args):
@@ -286,78 +237,27 @@ def draw_text(draw, value, width, top, height, size):
 
 
 def frame(item, caption, photo, w, h, t, index):
-    image = Image.new("RGB", (w, h), "#10243B")
-    draw = ImageDraw.Draw(image)
-
-    for j in range(28):
-        x = int((j * 137 + t * 12) % w)
-        y = int((j * 79) % h)
-        draw.ellipse(
-            (x-2, y-2, x+2, y+2),
-            fill="#40627A"
-        )
-
-    draw.rounded_rectangle(
-        (24, 25, w-24, int(h*0.19)),
-        radius=22,
-        fill="#164863"
-    )
-
-    draw_text(
-        draw,
-        item["hook"] if index == 0 else item["name"],
-        w, 32, int(h*0.19)-40, 39
-    )
-
-    top = int(h * 0.22)
-    bottom = int(h * 0.69)
-
-    if photo is not None:
-        box_width = w - 80
-        box_height = bottom - top
-
-        zoom = 1 + 0.025 * math.sin(t)
-
-        pw = max(box_width, int(box_width * zoom))
-        ph = max(box_height, int(box_height * zoom))
-
-        resized = ImageOps.fit(photo, (pw, ph))
-
-        left = (pw - box_width) // 2
-        upper = (ph - box_height) // 2
-
-        resized = resized.crop((
-            left, upper,
-            left + box_width,
-            upper + box_height
-        ))
-
-        image.paste(resized, (40, top))
-
-    else:
-        draw_text(draw, item["name"], w, top, bottom-top, 55)
-
-    draw.rounded_rectangle(
-        (25, int(h*0.72), w-25, int(h*0.94)),
-        radius=24,
-        fill="#164863"
-    )
-
-    draw_text(
-        draw, caption, w,
-        int(h*0.72)+5,
-        int(h*0.22)-10, 35
-    )
-
-    draw.text(
-        (w//2, int(h*0.97)),
-        "FACTBURST DAILY",
-        font=ImageFont.truetype(ENGLISH_FONT, 20),
-        fill="#FFD166",
-        anchor="mm"
-    )
-
-    return image
+    # Full-bleed imagery, with photo-derived colors rather than a fixed template.
+    from PIL import ImageFilter, ImageEnhance
+    zoom = 1.02 + min(t * 0.008, 0.12)
+    image = ImageOps.fit(photo, (int(w*zoom), int(h*zoom)))
+    x = (image.width-w)//2
+    y = (image.height-h)//2
+    image = image.crop((x,y,x+w,y+h))
+    # Preserve the whole subject over a blurred background.
+    background = ImageEnhance.Brightness(image.filter(ImageFilter.GaussianBlur(20))).enhance(0.55)
+    foreground = ImageOps.contain(photo, (w, int(h*0.66)))
+    background.paste(foreground, ((w-foreground.width)//2, int(h*0.13)+(int(h*0.66)-foreground.height)//2))
+    draw = ImageDraw.Draw(background)
+    draw_text(draw, item["name"], w, 70, 95, 36)
+    draw.rounded_rectangle((28,int(h*.76),w-105,int(h*.88)),radius=24,fill="#161616")
+    # Keep captions clear of the Shorts action buttons and bottom controls.
+    overlay = Image.new("RGB",(w-133,int(h*.12)),"#161616")
+    draw_text(ImageDraw.Draw(overlay),caption,w-133,0,overlay.height,39)
+    background.paste(overlay,(28,int(h*.76)))
+    draw = ImageDraw.Draw(background)
+    draw.text((w//2,40),"FACTBURST DAILY",font=ImageFont.truetype(ENGLISH_FONT,23),fill="#FFE29A",anchor="mm")
+    return background
 
 
 async def create_voice(text, filename):
@@ -368,7 +268,7 @@ async def create_voice(text, filename):
         try:
             await asyncio.wait_for(
                 edge_tts.Communicate(
-                    text, VOICE, rate="-8%", pitch="+2Hz"
+                    text, VOICE, rate="+5%", pitch="+2Hz"
                 ).save(filename),
                 timeout=90
             )
@@ -384,7 +284,7 @@ async def create_voice(text, filename):
     raise RuntimeError("Voice generation failed")
 
 
-async def render(item, scenes, photo, kind, w, h):
+async def render(item, scenes, photos, kind, w, h):
     files = []
 
     for index, narration in enumerate(scenes):
@@ -439,7 +339,7 @@ async def render(item, scenes, photo, kind, w, h):
                 if n % 3 == 0:
                     picture = frame(
                         item, captions[part],
-                        photo[index], w, h, t, index
+                        photos[index], w, h, t, index
                     ).tobytes()
 
                 process.stdin.write(picture)
@@ -472,65 +372,36 @@ async def render(item, scenes, photo, kind, w, h):
 
 async def main():
     history = load_history()
-    item = choose_topic(history)
-
-    print("Selected topic:", item["topic"], flush=True)
-
-    photo = get_image(item["topic"])
-
-    if photo is not None:
-        photo.thumbnail((1600, 1600))
-
-    subscribe = (
-        "ఇలాంటి ఆసక్తికరమైన విషయాలు మరిన్ని తెలుసుకోవాలంటే, "
-        "FactBurst Daily ని subscribe చేసుకోండి."
-    )
-
-    facts = item["facts"]
-
-    short_scenes = [
-        item["hook"],
-        facts[0],
-        facts[1],
-        facts[2],
-        subscribe
-    ]
-
-    photos = [photo]
-    for title in item["visual_topics"]:
-        visual = get_image(title)
-        if visual is not None:
-            visual.thumbnail((1600, 1600))
-        photos.append(visual)
-    photos.append(photo)
-    await render(item, short_scenes, photos, "short", 720, 1280)
+    rejected = []
+    for attempt in range(3):
+        item = choose_topic(history + rejected)
+        photos, credits, used = [], [], set()
+        for query in item["visual_topics"]:
+            photo, credit = get_image(query, used)
+            if photo is None:
+                break
+            photo.thumbnail((1600,1600))
+            photos.append(photo)
+            credits.append(credit)
+        if len(photos) == 5:
+            break
+        rejected.append(item["topic"])
+        print("Rejected topic: insufficient distinct licensed visuals", flush=True)
+    else:
+        raise RuntimeError("No suitable visual set; refusing to generate a text-only Short.")
+    scenes = [item["hook"], *item["facts"], "మరిన్ని ఆసక్తికరమైన విషయాల కోసం FactBurst Daily ని subscribe చేసుకోండి."]
+    await render(item, scenes, photos, "short", 720, 1280)
     if duration("short.mp4") > 60:
         raise RuntimeError("Short exceeds 60 seconds")
-
     metadata = {
         "topic": item["topic"],
         "title": item["hook"][:85],
-        "description": (
-            item["hook"]
-            + "\n\nLearn something new with FactBurst Daily!"
-            + "\n#TeluguFacts #FactBurstDaily #Shorts"
-        )
+        "description": item["hook"] + "\n#TeluguFacts #FactBurstDaily #Shorts\n\nImage credits:\n" + "\n".join(credits)
     }
-
-    Path("video_metadata.json").write_text(
-        json.dumps(metadata, ensure_ascii=False, indent=2),
-        encoding="utf-8"
-    )
-
-    HISTORY.write_text(
-        json.dumps(
-            history + [item["topic"]],
-            ensure_ascii=False,
-            indent=2
-        ),
-        encoding="utf-8"
-    )
-
+    if len(metadata["description"]) > 5000:
+        raise RuntimeError("Image credits exceed YouTube description limit")
+    Path("video_metadata.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+    HISTORY.write_text(json.dumps(history + [item["topic"]], ensure_ascii=False, indent=2), encoding="utf-8")
     print("Short generated successfully!")
 
 
