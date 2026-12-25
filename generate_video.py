@@ -31,94 +31,6 @@ ENGLISH_FONT = (
     "DejaVuSans.ttf"
 )
 
-TOPICS = [
-    {
-        "topic": "Sunflower",
-        "name": "Sunflower",
-        "hook": "Sunflower నిజంగా సూర్యుడిని follow అవుతుందా?",
-        "facts": [
-            "చిన్న sunflower మొక్కలు సూర్యుడి direction వైపు తిరుగుతాయి.",
-            "ఈ movement ని heliotropism అంటారు.",
-            "ఉదయం తూర్పు వైపు నుంచి వాటి movement మొదలవుతుంది.",
-            "సాయంత్రానికి అవి పడమర వైపు తిరుగుతాయి.",
-            "రాత్రి సమయంలో తిరిగి తూర్పు వైపు వస్తాయి.",
-            "మొక్కలో రెండు వైపులా growth వేర్వేరుగా జరగడం ఇందుకు కారణం.",
-            "పెద్దయిన sunflower పువ్వులు సాధారణంగా తూర్పు వైపు ఉంటాయి.",
-            "ఉదయం sunlight వల్ల పువ్వులు త్వరగా వెచ్చబడతాయి.",
-            "ఈ warmth కొన్ని pollinators ని ఆకర్షించడంలో సహాయపడుతుంది.",
-            "మొక్కలకు కూడా internal biological clock ఉంటుంది."
-        ]
-    },
-    {
-        "topic": "Moon",
-        "name": "Moon",
-        "hook": "చందమామ మనతో పాటు ఎందుకు వస్తున్నట్టు కనిపిస్తుంది?",
-        "facts": [
-            "మనం ప్రయాణిస్తున్నప్పుడు Moon కూడా మనతో వస్తున్నట్టు అనిపిస్తుంది.",
-            "దీనికి కారణం చంద్రుడు మనకు చాలా దూరంగా ఉండటమే.",
-            "దగ్గరలో ఉన్న చెట్లు వేగంగా వెనక్కి వెళ్తున్నట్టు కనిపిస్తాయి.",
-            "దూరంగా ఉన్న వస్తువుల direction చాలా తక్కువగా మారుతుంది.",
-            "ఈ visual effect ని motion parallax అంటారు.",
-            "చంద్రుడికి సొంతంగా వెలుగు ఉండదు.",
-            "సూర్యుడి కాంతిని reflect చేయడం వల్ల మనకు కనిపిస్తాడు.",
-            "చంద్రుడి ఆకారం మారుతున్నట్టు కనిపించడాన్ని phases అంటారు.",
-            "Moon మీద మన భూమితో పోలిస్తే gravity చాలా తక్కువ.",
-            "మనకు కనిపించే చంద్రుడి వైపు దాదాపు ఎప్పుడూ ఒకటే ఉంటుంది."
-        ]
-    },
-    {
-        "topic": "Honey bee",
-        "name": "Honey Bee",
-        "hook": "తేనెటీగలు dance చేసి address చెప్తాయని తెలుసా?",
-        "facts": [
-            "Honey bees ఆహారం ఎక్కడ ఉందో ఇతర తేనెటీగలకు తెలియజేస్తాయి.",
-            "దీనికోసం ప్రత్యేకమైన dance ఉపయోగిస్తాయి.",
-            "దాన్ని waggle dance అంటారు.",
-            "Dance direction ద్వారా ఆహారం ఉన్న దిశను సూచిస్తాయి.",
-            "Dance duration ద్వారా దూరం గురించి సమాచారం ఇస్తాయి.",
-            "తేనెటీగలు పూల నుంచి nectar సేకరిస్తాయి.",
-            "ఈ సమయంలో pollen ఒక పువ్వు నుంచి మరొక పువ్వుకు చేరుతుంది.",
-            "ఈ process ని pollination అంటారు.",
-            "చాలా పంటల ఉత్పత్తికి pollination ముఖ్యం.",
-            "చిన్న తేనెటీగలు మన ecosystem లో పెద్ద role పోషిస్తాయి."
-        ]
-    },
-    {
-        "topic": "Rainbow",
-        "name": "Rainbow",
-        "hook": "Rainbow చివరికి మనం నిజంగా వెళ్లగలమా?",
-        "facts": [
-            "Rainbow అనేది ఆకాశంలో ఉన్న solid object కాదు.",
-            "Sunlight నీటి బిందువుల్లోకి ప్రవేశించినప్పుడు direction మారుతుంది.",
-            "ఈ process ని refraction అంటారు.",
-            "కాంతి నీటి బిందువు లోపల reflect అవుతుంది.",
-            "బయటకు వచ్చేటప్పుడు వేర్వేరు colours కనిపిస్తాయి.",
-            "అన్ని colours కలిసి మనకు rainbow లాగా కనిపిస్తాయి.",
-            "Rainbow కనిపించే position మనం ఎక్కడ ఉన్నామనే దానిపై ఆధారపడుతుంది.",
-            "మనం ముందుకు వెళ్తే కనిపించే rainbow కూడా మారుతుంది.",
-            "కొన్నిసార్లు double rainbow కూడా కనిపిస్తుంది.",
-            "సరైన పరిస్థితుల్లో పూర్తి circular rainbow చూడవచ్చు."
-        ]
-    },
-    {
-        "topic": "Saturn",
-        "name": "Saturn",
-        "hook": "ఈ planet చుట్టూ ఉన్న rings దేనితో తయారయ్యాయో తెలుసా?",
-        "facts": [
-            "Saturn మన solar system లో రెండవ అతిపెద్ద planet.",
-            "దాని చుట్టూ అందమైన rings కనిపిస్తాయి.",
-            "ఈ rings ఎక్కువగా మంచు ముక్కలతో తయారయ్యాయి.",
-            "వాటిలో కొంత rock మరియు dust కూడా ఉంటాయి.",
-            "ప్రతి చిన్న particle Saturn చుట్టూ orbit చేస్తుంది.",
-            "Saturn ఒక gas giant.",
-            "దీనిలో ఎక్కువగా hydrogen మరియు helium ఉంటాయి.",
-            "Saturn మీద ఒక రోజు భూమి మీద రోజు కంటే చాలా చిన్నది.",
-            "దాని చుట్టూ అనేక moons ఉన్నాయి.",
-            "Titan అనే పెద్ద moon కూడా Saturn చుట్టూ తిరుగుతుంది."
-        ]
-    }
-]
-
 def load_history():
     if not HISTORY.exists():
         return []
@@ -156,15 +68,15 @@ def choose_topic(history):
         raise RuntimeError("No compatible Gemini Flash text model found")
     prompt = (
         "Create a fresh educational topic for FactBurst Daily, "
-        "a Telugu science and interesting facts YouTube channel. "
+        "a Telugu interesting facts YouTube channel covering history, geography, inventions, culture, nature, science and everyday life. Choose a varied category. "
         "Avoid these previously used topics: "
         + json.dumps(history, ensure_ascii=False)
         + "\nReturn only JSON with these fields: "
-        "topic, name, hook, facts. "
+        "topic, name, hook, facts, visual_topics. visual_topics must be exactly three English Wikipedia article titles, one directly relevant to each fact. "
         "Topic must be an English Wikipedia article title. "
         "Name must be short. "
         "Hook must be a natural, engaging Telugu question. "
-        "Facts must contain 12 accurate, distinct sentences "
+        "Facts must contain 3 accurate, distinct sentences "
         "in conversational Telugu mixed with English. "
         "Avoid awkward translations and unverified claims. "
         "Write like a friendly Telugu YouTube storyteller speaking to a friend. "
@@ -189,8 +101,11 @@ def choose_topic(history):
             if item["topic"].strip().casefold() in used:
                 raise ValueError("Duplicate topic")
             facts = item.get("facts", [])
-            if not isinstance(facts, list) or len(facts) < 10 or not all(isinstance(f, str) and f.strip() for f in facts):
+            if not isinstance(facts, list) or len(facts) != 3 or not all(isinstance(f, str) and f.strip() for f in facts):
                 raise ValueError("Invalid facts")
+            visuals = item.get("visual_topics")
+            if not isinstance(visuals, list) or len(visuals) != 3 or not all(isinstance(v, str) and v.strip() for v in visuals):
+                raise ValueError("Invalid visual topics")
             print("New topic generated successfully", flush=True)
             return item
         except urllib.error.HTTPError as error:
@@ -370,100 +285,6 @@ def draw_text(draw, value, width, top, height, size):
     raise ValueError("Text too long")
 
 
-def illustration(draw, topic, x, y, t):
-    yellow = "#FFD166"
-
-    if topic == "Sunflower":
-        draw.line(
-            (x, y, x, y + 145),
-            fill="#46A758",
-            width=16
-        )
-
-        for j in range(14):
-            angle = j * math.tau / 14 + math.sin(t) * 0.06
-            px = x + 85 * math.cos(angle)
-            py = y + 85 * math.sin(angle)
-
-            draw.ellipse(
-                (px-28, py-28, px+28, py+28),
-                fill=yellow
-            )
-
-        draw.ellipse(
-            (x-65, y-65, x+65, y+65),
-            fill="#7F4F24"
-        )
-
-    elif topic == "Rainbow":
-        colors = [
-            "#EF476F", "#FF8C42", "#FFD166",
-            "#06D6A0", "#118AB2", "#735CDD"
-        ]
-
-        for i, color in enumerate(colors):
-            radius = 205 - i * 24
-            draw.arc(
-                (x-radius, y-radius+80,
-                 x+radius, y+radius+80),
-                180, 360, fill=color, width=25
-            )
-
-    elif topic == "Honey bee":
-        y += int(math.sin(t * 4) * 22)
-
-        for side in (-1, 1):
-            draw.ellipse(
-                (x + side*50 - 45, y-95,
-                 x + side*50 + 45, y),
-                fill="#D9F6FF"
-            )
-
-        draw.ellipse(
-            (x-115, y-60, x+115, y+65),
-            fill=yellow
-        )
-
-        for j in (-55, -5, 45):
-            draw.line(
-                (x+j, y-48, x+j, y+52),
-                fill="#302B27", width=19
-            )
-
-        draw.ellipse(
-            (x+80, y-30, x+98, y-12),
-            fill="black"
-        )
-
-    elif topic == "Saturn":
-        draw.ellipse(
-            (x-112, y-112, x+112, y+112),
-            fill="#E9B872"
-        )
-
-        draw.ellipse(
-            (x-205, y-42, x+205, y+42),
-            outline="#FFE1A8", width=18
-        )
-
-    else:
-        draw.ellipse(
-            (x-125, y-125, x+125, y+125),
-            fill="#E2E8F0"
-        )
-
-        for dx, dy, r in [
-            (-45, -35, 24),
-            (35, 50, 30),
-            (55, -48, 17)
-        ]:
-            draw.ellipse(
-                (x+dx-r, y+dy-r,
-                 x+dx+r, y+dy+r),
-                fill="#ADB5BD"
-            )
-
-
 def frame(item, caption, photo, w, h, t, index):
     image = Image.new("RGB", (w, h), "#10243B")
     draw = ImageDraw.Draw(image)
@@ -514,10 +335,7 @@ def frame(item, caption, photo, w, h, t, index):
         image.paste(resized, (40, top))
 
     else:
-        illustration(
-            draw, item["topic"],
-            w//2, (top+bottom)//2, t
-        )
+        draw_text(draw, item["name"], w, top, bottom-top, 55)
 
     draw.rounded_rectangle(
         (25, int(h*0.72), w-25, int(h*0.94)),
@@ -621,7 +439,7 @@ async def render(item, scenes, photo, kind, w, h):
                 if n % 3 == 0:
                     picture = frame(
                         item, captions[part],
-                        photo, w, h, t, index
+                        photo[index], w, h, t, index
                     ).tobytes()
 
                 process.stdin.write(picture)
@@ -678,22 +496,16 @@ async def main():
         subscribe
     ]
 
-    long_scenes = [
-        item["hook"],
-        "అసలు ఇది ఎందుకు జరుగుతుందో, ఇప్పుడు తెలుసుకుందాం.",
-        *facts,
-        subscribe
-    ]
-
-    await render(
-        item, short_scenes, photo,
-        "short", 720, 1280
-    )
-
-    await render(
-        item, long_scenes, photo,
-        "long", 1280, 720
-    )
+    photos = [photo]
+    for title in item["visual_topics"]:
+        visual = get_image(title)
+        if visual is not None:
+            visual.thumbnail((1600, 1600))
+        photos.append(visual)
+    photos.append(photo)
+    await render(item, short_scenes, photos, "short", 720, 1280)
+    if duration("short.mp4") > 60:
+        raise RuntimeError("Short exceeds 60 seconds")
 
     metadata = {
         "topic": item["topic"],
@@ -701,7 +513,7 @@ async def main():
         "description": (
             item["hook"]
             + "\n\nLearn something new with FactBurst Daily!"
-            + "\n#TeluguFacts #FactBurstDaily #Science"
+            + "\n#TeluguFacts #FactBurstDaily #Shorts"
         )
     }
 
@@ -719,7 +531,7 @@ async def main():
         encoding="utf-8"
     )
 
-    print("Both videos generated successfully!")
+    print("Short generated successfully!")
 
 
 if __name__ == "__main__":
