@@ -14,7 +14,9 @@ from io import BytesIO
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 VOICE = "te-IN-ShrutiNeural"
-FPS = 12
+FPS = 16
+LEAD_IN = 0.5
+CTA = "More quick facts కోసం FactBurst Daily ని subscribe చేయండి."
 
 IST = timezone(timedelta(hours=5, minutes=30))
 TODAY = datetime.now(IST).date()
@@ -78,8 +80,8 @@ def choose_topic(history):
         + json.dumps(history, ensure_ascii=False)
         + "\nReturn JSON: topic, name, hook, facts, visual_topics. "
         "Topic must be an English Wikipedia article title. Name must be short. "
-        "Write a compelling natural Telugu hook and exactly three short facts. "
-        "Keep total narration under 58 words. Avoid disputed claims and exaggeration. "
+        "Write a compelling curiosity hook and exactly three short facts in natural Telugu-English code-switching. Every sentence must contain meaningful English words and Telugu grammar. Keep technical terms in English Latin script. Example: Sound మన చెవి వరకు ఎలా travel అవుతుందో తెలుసా? Avoid purely Telugu sentences. "
+        "Keep total narration under 52 words. Use short energetic sentences, simple English and no tongue twisters. Avoid disputed claims and exaggeration. "
         "Use conversational Telugu with natural English, spell years in spoken Telugu. "
         "visual_topics must contain five English Wikimedia Commons image search phrases, "
         "one for the hook, each of the three facts, and the ending. "
@@ -106,7 +108,9 @@ def choose_topic(history):
             if not isinstance(queries, list) or len(queries) != 5 or not all(isinstance(q, str) and q.strip() for q in queries):
                 raise ValueError("Missing visual queries")
             speech=" ".join([item["hook"],*facts])
-            if len(speech.split())>66 or not re.search("[ఀ-౿]",speech) or any(x in speech for x in "<>"):
+            if any(not re.search(r"[A-Za-z]{2,}", line) or not re.search("[ఀ-౿]", line) for line in [item["hook"], *facts]):
+                raise ValueError("Expected mixed Telugu-English in every scene")
+            if len(speech.split())>58 or not re.search("[ఀ-౿]",speech) or any(x in speech for x in "<>"):
                 raise ValueError("Invalid narration")
             item.update(_category=category,_model=model)
             print("New topic generated successfully", flush=True)
@@ -312,22 +316,14 @@ def painted(shapes,t):
 
 # Original animated visual explainers when both remote visual sources fail.
 BACKUPS=[
- ("Pendulum length","Pendulum","రెండు ఉయ్యాలల్లో ఏది వేగంగా ఊగుతుంది?",
-  ["రెండింటినీ ఒకే చిన్న angle నుంచి వదిలామని ఊహించండి.",
-   "చిన్న తాడున్న ఉయ్యాల ముందే ఒక round పూర్తి చేస్తుంది.",
-   "తాడు పొడవు నాలుగు రెట్లయితే, ఒక round కి దాదాపు రెట్టింపు time పడుతుంది."]),
- ("Solar eclipse alignment","Solar eclipse","చిన్న Moon అంత పెద్ద Sun ని ఎలా కప్పేస్తుంది?",
-  ["సూర్యుడు చాలా పెద్దవాడు. కానీ మనకి చాలా దూరంలో ఉన్నాడు.",
-   "చంద్రుడు దగ్గరగా ఉండటంతో రెండూ ఆకాశంలో దాదాపు ఒకే size లో కనిపిస్తాయి.",
-   "చంద్రుడు మధ్యలోకి వచ్చి సూర్యుడిని కప్పినప్పుడు, దాని నీడ పడే చోట solar eclipse కనిపిస్తుంది."]),
- ("Binary counting","Binary","మూడు లైట్లతో ఎనిమిది numbers చూపించగలమా?",
-  ["కుడి నుంచి ఒక్కో light విలువ ఒకటి, రెండు, నాలుగు అనుకుందాం.",
-   "మొదటి లైట్, చివరి లైట్ వెలిగితే నాలుగు ప్లస్ ఒకటి, అంటే ఐదు.",
-   "అన్నీ ఆఫ్ అయితే సున్నా. అన్నీ ఆన్ అయితే ఏడు. మొత్తం ఎనిమిది combinations."]),
- ("Sound vibration","Sound Waves","పాట మన చెవి దాకా ఎలా వస్తుంది?",
-  ["స్పీకర్‌లో ఒక పలుచని పొర ముందుకీ వెనక్కీ వేగంగా కదులుతుంది.",
-   "దగ్గర్లో గాలి కణాలు ఒకదానికొకటి దగ్గరవుతూ, మళ్ళీ దూరమవుతాయి.",
-   "ఈ pressure మార్పులు wave లా మన చెవి వరకు ప్రయాణిస్తాయి. అదే sound."])
+ ("Pendulum length","Pendulum","రెండు swings లో ఏది faster గా కదులుతుందో తెలుసా?",
+  ["రెండింటినీ ఒకే చిన్న angle నుంచి release చేద్దాం.", "Short rope ఉన్న swing ముందే ఒక cycle పూర్తి చేస్తుంది.", "Rope length నాలుగు రెట్లు పెరిగితే, cycle time దాదాపు రెట్టింపు అవుతుంది."]),
+ ("Solar eclipse alignment","Solar eclipse","చిన్న Moon అంత పెద్ద Sun ని ఎలా cover చేస్తుంది?",
+  ["Sun చాలా పెద్దది, కానీ మనకి చాలా దూరంలో ఉంది.", "Moon దగ్గరగా ఉండటంతో రెండూ sky లో దాదాపు ఒకే size లో కనిపిస్తాయి.", "Moon మధ్యలోకి వచ్చి Sun ని cover చేస్తే, దాని shadow పడే చోట solar eclipse కనిపిస్తుంది."]),
+ ("Binary counting","Binary","మూడు lights తో ఎనిమిది numbers చూపించగలమా?",
+  ["Right నుంచి ఒక్కో light value ఒకటి, రెండు, నాలుగు అనుకుందాం.", "First light, last light on అయితే నాలుగు plus ఒకటి, అంటే ఐదు.", "అన్నీ off అయితే zero, అన్నీ on అయితే ఏడు. మొత్తం ఎనిమిది combinations."]),
+ ("Sound vibration","Sound Waves","Sound మన చెవి వరకు ఎలా travel అవుతుందో తెలుసా?",
+  ["Speaker లో diaphragm ముందుకీ వెనక్కీ వేగంగా vibrate అవుతుంది.", "దాంతో air particles దగ్గరవుతూ, మళ్ళీ దూరమవుతాయి.", "ఈ pressure changes sound waves లా మన చెవి వరకు travel అవుతాయి."])
 ]
 
 def backup(history):
@@ -574,7 +570,7 @@ def frame(item, caption, photo, w, h, t, index):
         art=diagram(photo[0],t,photo[1])
     else:
         art=painted(photo,t)
-    scale=1+.075*math.sin(1.7*t+index)+.045*(int(t/2)%2)
+    scale=1+.075*math.sin(2.2*t+index)+.045*(int(t/1.5)%2)
     pic=ImageOps.contain(art,(int(666*scale),int(660*scale)),Image.Resampling.BILINEAR)
     xy=((w-pic.width)//2+int(13*math.sin(t*1.9)),555-pic.height//2+int(11*math.cos(2*t)))
     bg.paste(pic,xy,pic if pic.mode=="RGBA" else None)
@@ -591,11 +587,13 @@ async def create_voice(text, filename):
     text = re.sub(r"(?i)(Voyager|వాయేజర్|వోయేజర్)\s*[-–]?\s*1\b", "వాయేజర్ వన్", text)
     text = re.sub(r"(?<!\d)1977(?!\d)", "పంతొమ్మిది వందల డెబ్బై ఏడు", text)
     text = re.sub(r"(?i)\bNASA\b", "నాసా", text)
+    for word, spoken in {"pressure":"ప్రెషర్", "diaphragm":"డయాఫ్రామ్", "vibrate":"వైబ్రేట్", "particles":"పార్టికల్స్"}.items():
+        text = re.sub(r"\b" + word + r"\b", spoken, text, flags=re.I)
     for attempt in range(4):
         try:
             await asyncio.wait_for(
                 edge_tts.Communicate(
-                    text, VOICE, rate="+5%", pitch="+2Hz"
+                    text, VOICE, rate="-5%", pitch="+0Hz"
                 ).save(filename),
                 timeout=90
             )
@@ -626,7 +624,8 @@ async def render(item, scenes, photos, kind, w, h):
         await create_voice(narration, audio)
 
         voice_seconds = duration(audio)
-        seconds = voice_seconds + (0.55 if narration.rstrip().endswith("?") else 0.30)
+        lead = LEAD_IN if index == 0 else 0.12
+        seconds = math.ceil((lead + voice_seconds + (0.55 if narration.rstrip().endswith("?") else 0.30)) * FPS) / FPS
 
         words = narration.split()
 
@@ -643,7 +642,7 @@ async def render(item, scenes, photos, kind, w, h):
             "-framerate", str(FPS),
             "-i", "-",
             "-i", audio,
-            "-af", "apad",
+            "-af", f"adelay={round(lead*1000)}:all=1,apad",
             "-t", str(seconds),
             "-c:v", "libx264",
             "-preset", "veryfast",
@@ -660,7 +659,7 @@ async def render(item, scenes, photos, kind, w, h):
 
                 part = min(
                     len(captions)-1,
-                    int(t / voice_seconds * len(words)) // 5
+                    int(max(0, t-lead) / voice_seconds * len(words)) // 5
                 )
 
                 picture = frame(
@@ -690,7 +689,7 @@ async def render(item, scenes, photos, kind, w, h):
         "ffmpeg", "-y", "-loglevel", "error",
         "-f", "concat", "-safe", "0",
         "-i", str(listing),
-        "-c", "copy",
+        "-c:v", "copy", "-c:a", "aac",
         "-movflags", "+faststart",
         f"{kind}.mp4"
     )
@@ -703,7 +702,7 @@ async def main():
         topic,name,hook,facts=BACKUPS[3]
         item=dict(topic=topic,name=name,hook=hook,facts=facts)
         photos=[(3,i) for i in range(4)]+["end"]
-        scenes=[hook,*facts,"నచ్చితే FactBurst Daily ని subscribe చేసుకోండి."]
+        scenes=[hook,*facts,CTA]
         p=subprocess.Popen(["ffmpeg","-y","-loglevel","error","-f","rawvideo","-pix_fmt","rgb24","-s","720x1280","-r",str(FPS),"-i","-","-an","-c:v","libx264","-pix_fmt","yuv420p","-movflags","+faststart","FactBurst-scenes.mp4"],stdin=subprocess.PIPE)
         for i,scene in enumerate(scenes):
             words=scene.split()
@@ -726,12 +725,12 @@ async def main():
     else:
         photos, credits = result
     print("Selected topic",item["topic"],flush=True)
-    scenes = [item["hook"], *item["facts"], "నచ్చితే FactBurst Daily ని subscribe చేసుకోండి."]
+    scenes = [item["hook"], *item["facts"], CTA]
     await render(item, scenes, photos, "short", 720, 1280)
     seconds = duration("short.mp4")
     if seconds > 59:
         ratio = seconds / 58
-        if ratio > 1.35:
+        if ratio > 1.12:
             raise RuntimeError("Narration too long for clear speech")
         run("ffmpeg","-y","-loglevel","error","-i","short.mp4",
             "-vf",f"setpts=PTS/{ratio}","-af",f"atempo={ratio}",
