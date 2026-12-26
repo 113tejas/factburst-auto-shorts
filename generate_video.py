@@ -13,10 +13,11 @@ from io import BytesIO
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-VOICE = "te-IN-MohanNeural"
+import os
+VOICE = os.getenv("FACTBURST_VOICE", "te-IN-ShrutiNeural")
 FPS = 24
 LEAD_IN = 0.06
-CTA = "ఇలాంటి facts కోసం subscribe చేయండి!"
+CTA = "ఇలాంటి facts కోసం subscribe చేయండి."
 
 IST = timezone(timedelta(hours=5, minutes=30))
 TODAY = datetime.now(IST).date()
@@ -68,7 +69,7 @@ def choose_topic(history):
     names.sort(key=lambda n: ("lite" not in n, n), reverse=False)
     if not names:
         raise RuntimeError("No compatible Gemini Flash text model found")
-    category = CATEGORIES[TODAY.toordinal()%len(CATEGORIES)]
+    category = CATEGORIES[len(history)%len(CATEGORIES)]
     prompt = (
         "Create a Telugu-English educational YouTube Short for FactBurst Daily. "
         f"Pick a fresh specific topic only within {category}. "
@@ -76,12 +77,12 @@ def choose_topic(history):
         "For health use simple nonclinical awareness with no medical claims, diagnosis or treatments. "
         "No gore, no explicit imagery, no weapons or operational details. "
         "Use familiar spoken Telugu mixed with English, no digits in speech. "
-        "Name under 28 characters. Start with a specific surprising contrast or curiosity question, maximum eight words. No greeting or introduction. Avoid: "
+        "Name under 28 characters. Start immediately with a surprising specific fact or question; no greeting. Avoid: "
         + json.dumps(history, ensure_ascii=False)
         + "\nReturn JSON: topic, name, hook, facts, visual_topics. "
         "Topic must be an English Wikipedia article title. Name must be short. "
-        "Write a compelling curiosity hook and exactly three short facts in natural Telugu-English code-switching. Every sentence must contain meaningful English words and Telugu grammar. Keep technical terms in English Latin script. Example: Sound మన చెవి వరకు ఎలా travel అవుతుందో తెలుసా? Avoid purely Telugu sentences. "
-        "Make the three facts a connected story: setup, mechanism, then satisfying answer to the hook. Reveal the answer only in the third fact without withholding essential context. Keep total narration under 42 words. Use short energetic sentences, simple English and no tongue twisters. Avoid disputed claims and exaggeration. "
+        "Write a compelling curiosity hook and exactly three short facts in natural Telugu-English code-switching. Use English only where it sounds natural; Telugu grammar must sound like everyday conversation. Keep technical terms in English Latin script. Example: Sound మన చెవి వరకు ఎలా travel అవుతుందో తెలుసా? Avoid purely Telugu sentences. "
+        "Keep total narration under 52 words. Use short energetic sentences, simple English and no tongue twisters. Avoid disputed claims and exaggeration. "
         "Use conversational Telugu with natural English, spell years in spoken Telugu. "
         "visual_topics must contain five English Wikimedia Commons image search phrases, "
         "one for the hook, each of the three facts, and the ending. "
@@ -108,9 +109,9 @@ def choose_topic(history):
             if not isinstance(queries, list) or len(queries) != 5 or not all(isinstance(q, str) and q.strip() for q in queries):
                 raise ValueError("Missing visual queries")
             speech=" ".join([item["hook"],*facts])
-            if any(not re.search(r"[A-Za-z]{2,}", line) or not re.search("[ఀ-౿]", line) for line in [item["hook"], *facts]):
+            if any(not re.search("[ఀ-౿]", line) for line in [item["hook"], *facts]):
                 raise ValueError("Expected mixed Telugu-English in every scene")
-            if len(speech.split())>48 or not re.search("[ఀ-౿]",speech) or any(x in speech for x in "<>"):
+            if len(speech.split())>58 or not re.search("[ఀ-౿]",speech) or any(x in speech for x in "<>"):
                 raise ValueError("Invalid narration")
             item.update(_category=category,_model=model)
             print("New topic generated successfully", flush=True)
@@ -193,6 +194,9 @@ def font_for(word, size):
     return ImageFont.truetype(path, size)
 
 
+def script_runs(word):
+    return re.findall(r"[\\u0c00-\\u0c7f\\u200c\\u200d]+|[^\\u0c00-\\u0c7f\\u200c\\u200d]+", word)
+
 def draw_text(draw, value, width, top, height, size):
     words = value.split()
 
@@ -204,7 +208,7 @@ def draw_text(draw, value, width, top, height, size):
 
         for word in words:
             font = font_for(word, current_size)
-            length = draw.textlength(word, font=font)
+            length = sum(draw.textlength(part, font=font_for(part, current_size)) for part in script_runs(word))
 
             if line and line_width + gap + length > width - 110:
                 lines.append(line)
@@ -238,13 +242,11 @@ def draw_text(draw, value, width, top, height, size):
             x = (width - length) / 2
 
             for word, font, word_width in line:
-                draw.text(
-                    (x, y + spacing * 0.73),
-                    word,
-                    font=font,
-                    anchor="ls",
-                    fill="white"
-                )
+                offset = x
+                for part in script_runs(word):
+                    f = font_for(part, current_size)
+                    draw.text((offset, y + spacing * 0.73), part, font=f, anchor="ls", fill="white")
+                    offset += draw.textlength(part, font=f)
 
                 x += word_width + gap
 
@@ -326,14 +328,21 @@ BACKUPS=[
   ["Speaker లో diaphragm ముందుకీ వెనక్కీ వేగంగా vibrate అవుతుంది.", "దాంతో air particles దగ్గరవుతూ, మళ్ళీ దూరమవుతాయి.", "ఈ pressure changes sound waves లా మన చెవి వరకు travel అవుతాయి."])
 ]
 
+CATEGORY_BACKUPS = [('Brihadisvara Temple', 'Brihadisvara', 'వెయ్యేళ్ల నాటి ఈ temple ప్రత్యేకత ఏంటో తెలుసా?', ['తంజావూరులో రాజరాజ చోళుడు ఈ ఆలయాన్ని నిర్మించాడు.', 'దీని ఎత్తైన విమానం చోళ architecture కి ఉదాహరణ.', 'ఇది UNESCO ప్రపంచ వారసత్వ సంపదలో భాగం.'], ['THANJAVUR', 'CHOLA DYNASTY', 'TEMPLE TOWER', 'WORLD HERITAGE']), ('Menstrual hygiene', 'Period Hygiene', 'Periods సమయంలో hygiene ఎందుకు ముఖ్యం?', ['Pad మార్చే ముందు చేతులు శుభ్రం చేసుకోవాలి.', 'వాడే product సూచనల ప్రకారం మార్చుకోవాలి.', 'శుభ్రమైన నీటితో బయట భాగాన్ని కడగడం సరిపోతుంది.'], ['PERIOD CARE', 'CLEAN HANDS', 'PRODUCT CARE', 'GENTLE HYGIENE']), ('Octopus', 'Octopus', 'Octopus కి మూడు గుండెలు ఉంటాయని తెలుసా?', ['రెండు గుండెలు గిల్స్ కి రక్తాన్ని పంపుతాయి.', 'మూడో గుండె శరీరానికి రక్తాన్ని పంపుతుంది.', 'దాని రక్తంలో copper ఆధారిత ప్రోటీన్ ఉంటుంది.'], ['OCTOPUS', 'TWO HEARTS', 'THIRD HEART', 'BLUE BLOOD']), ('Indian Army flood relief', 'Flood Relief', 'వరదల్లో Indian Army ఏం చేస్తుందో తెలుసా?', ['అవసరమైనప్పుడు సైన్యం సహాయక చర్యల్లో పాల్గొంటుంది.', 'ప్రజలను సురక్షిత ప్రాంతాలకు తరలించడంలో సహాయం చేస్తుంది.', 'స్థానిక అధికారులతో కలిసి అవసరమైన సహాయం అందిస్తుంది.'], ['FLOOD RELIEF', 'RESCUE SUPPORT', 'SAFE SHELTER', 'COORDINATION']), ('Men and emotional support', 'Mental Wellbeing', 'మనసులో బాధ ఉంటే దాచుకోవాల్సిందేనా?', ['భావాలను చెప్పుకోవడం బలహీనత కాదు.', 'నమ్మకమైన వ్యక్తితో మాట్లాడటం ఒక మంచి మొదటి అడుగు.', 'అవసరమైతే mental health నిపుణుడి సహాయం తీసుకోవచ్చు.'], ['EMOTIONS', 'OPEN UP', 'TRUST', 'SUPPORT']), ('Diya tradition', 'Diya', 'దీపం వెలిగించే సంప్రదాయం వెనుక అర్థం తెలుసా?', ['అనేక భారతీయ సంప్రదాయాల్లో దీపానికి ప్రత్యేక స్థానం ఉంది.', 'వెలుగును జ్ఞానానికి ప్రతీకగా భావిస్తారు.', 'పూజా పద్ధతులు ప్రాంతాన్ని బట్టి మారుతాయి.'], ['DIYA', 'TRADITION', 'LIGHT', 'DIVERSITY']), ('QR code error correction', 'QR Code', 'QR code కొంత దెబ్బతిన్నా ఎలా scan అవుతుంది?', ['దానిలో అదనపు సమాచారం కూడా ఉంటుంది.', 'Error correction ద్వారా కొంత పోయిన సమాచారాన్ని తిరిగి పొందవచ్చు.', 'అయితే ఎంత నష్టం తట్టుకుంటుందో code మీద ఆధారపడుతుంది.'], ['QR CODE', 'REDUNDANCY', 'ERROR CORRECTION', 'LIMITS']), ('Women and emotional boundaries', 'Personal Boundaries', 'ప్రతిసారీ అందరికీ yes చెప్పాల్సిన అవసరం ఉందా?', ['మనకు ఏది సౌకర్యంగా ఉందో చెప్పడం ముఖ్యం.', 'గౌరవంగా no చెప్పడం కూడా ఒక boundary.', 'ఒత్తిడి ఎక్కువైతే నమ్మకమైన వ్యక్తితో మాట్లాడవచ్చు.'], ['BOUNDARIES', 'COMFORT', 'SAY NO', 'SUPPORT']), ('Mangrove forests', 'Mangroves', 'ఉప్పు నీటిలో కూడా చెట్లు పెరుగుతాయని తెలుసా?', ['Mangrove చెట్లు తీర ప్రాంతాల్లో పెరుగుతాయి.', 'వాటి వేర్లు అలల ప్రభావాన్ని తగ్గించడంలో సహాయపడతాయి.', 'అనేక జీవులకు ఇవి ఆశ్రయం ఇస్తాయి.'], ['MANGROVES', 'COAST', 'ROOTS', 'HABITAT']), ('Venus rotation', 'Venus', 'Venus మీద ఒక రోజు ఒక సంవత్సరం కంటే ఎక్కువ తెలుసా?', ['ఈ గ్రహం తన అక్షం మీద చాలా నెమ్మదిగా తిరుగుతుంది.', 'ఒక పూర్తి rotation కి దాదాపు రెండు వందల నలభై మూడు భూమి రోజులు పడతాయి.', 'సూర్యుడి చుట్టూ తిరగడానికి దానికంటే తక్కువ సమయం పడుతుంది.'], ['VENUS', 'SLOW ROTATION', 'SIDEREAL DAY', 'ORBIT'])]
+
 def backup(history):
-    used=[str(x).casefold().strip() for x in history]
-    for j in range(len(BACKUPS)):
-        k=(TODAY.toordinal()+j)%len(BACKUPS)
-        topic,name,hook,facts=BACKUPS[k]
-        if topic.casefold() not in used:
-            return dict(topic=topic,name=name,hook=hook,facts=facts),[(k,i) for i in range(4)]+["end"],[]
-    raise RuntimeError("All offline stories used and remote services unavailable. Avoiding a duplicate.")
+    idx = len(history) % len(CATEGORIES)
+    topic,name,hook,facts,labels = CATEGORY_BACKUPS[idx]
+    if topic.casefold() in {str(x).strip().casefold() for x in history}:
+        raise RuntimeError("Category backup already used; retry remote generation instead of repeating.")
+    photos=[]
+    for label in labels:
+        im=Image.new("RGB",(640,640),"#201c31")
+        d=ImageDraw.Draw(im)
+        d.rounded_rectangle((30,100,610,540),32,outline="#ffcd53",width=5)
+        draw_text(d,label,640,100,440,48)
+        photos.append(im)
+    return dict(topic=topic,name=name,hook=hook,facts=facts,_category=CATEGORIES[idx]),photos+["end"],[]
 
 def diagram(k,t,i):
     im=Image.new("RGBA",(640,640))
@@ -570,7 +579,7 @@ def frame(item, caption, photo, w, h, t, index):
         art=diagram(photo[0],t,photo[1])
     else:
         art=painted(photo,t)
-    scale=1+.065*math.sin(2.6*t+index)+.025*math.sin(4.2*t)
+    scale=1+.075*math.sin(2.2*t+index)+.045*(int(t/1.5)%2)
     pic=ImageOps.contain(art,(int(666*scale),int(660*scale)),Image.Resampling.BILINEAR)
     xy=((w-pic.width)//2+int(13*math.sin(t*1.9)),555-pic.height//2+int(11*math.cos(2*t)))
     bg.paste(pic,xy,pic if pic.mode=="RGBA" else None)
@@ -593,7 +602,7 @@ async def create_voice(text, filename):
         try:
             await asyncio.wait_for(
                 edge_tts.Communicate(
-                    text, VOICE, rate="+5%", pitch="+0Hz"
+                    text, VOICE, rate="+0%", pitch="+0Hz"
                 ).save(filename),
                 timeout=90
             )
@@ -624,15 +633,12 @@ async def render(item, scenes, photos, kind, w, h):
         await create_voice(narration, audio)
 
         voice_seconds = duration(audio)
-        lead = LEAD_IN if index == 0 else 0.04
-        seconds = math.ceil((lead + voice_seconds + (0.20 if narration.rstrip().endswith("?") else 0.12)) * FPS) / FPS
+        lead = LEAD_IN if index == 0 else 0.12
+        seconds = math.ceil((lead + voice_seconds + (0.55 if narration.rstrip().endswith("?") else 0.30)) * FPS) / FPS
 
         words = narration.split()
 
-        captions = [
-            " ".join(words[j:j+5])
-            for j in range(0, len(words), 5)
-        ]
+        captions = [narration]
 
         process = subprocess.Popen([
             "ffmpeg", "-y", "-loglevel", "error",
@@ -724,6 +730,7 @@ async def main():
         print("Using original offline animation",flush=True)
     else:
         photos, credits = result
+    print("Selected category",item.get("_category"),flush=True)
     print("Selected topic",item["topic"],flush=True)
     scenes = [item["hook"], *item["facts"], CTA]
     await render(item, scenes, photos, "short", 720, 1280)
