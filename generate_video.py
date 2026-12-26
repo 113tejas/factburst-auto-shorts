@@ -120,7 +120,7 @@ def choose_topic(history):
         except urllib.error.HTTPError as error:
             print("Gemini HTTP error:", error.code, flush=True)
         except Exception as error:
-            print("Gemini generation failed:", type(error).__name__, flush=True)
+            print("Gemini generation failed:", repr(error), flush=True)
     raise RuntimeError("No Gemini model generated a fresh topic; publishing stopped.")
 
 
@@ -280,7 +280,7 @@ def illustrations(item):
         "Use bright contrasting hex colors. Each shape is one array, exactly like "
         '["ellipse","#ffcc44",10,20,90,80] or ["rect","#228844",5,5,95,12] '
         'using bounding corners or ["poly","#ff8855",20,20,80,50,20,80] using vertices. '
-        "Group the last two shapes as moving details. "
+        "Group the last two shapes as moving details. Return only arrays, never shape objects, and use numeric coordinates. "
         + json.dumps([item["topic"],item["hook"],*item["facts"]],ensure_ascii=False))
     req = urllib.request.Request(
         "https://generativelanguage.googleapis.com/v1beta/"+item["_model"]+":generateContent",
@@ -295,8 +295,11 @@ def illustrations(item):
     for scene in scenes:
         if not 4<=len(scene)<=32:
             raise ValueError("Invalid drawing")
-        for kind,color,*points in scene:
-            if not re.fullmatch("#[a-fA-F0-9]{6}",color):
+        for shape in scene:
+            if not isinstance(shape, list) or len(shape) < 4:
+                raise ValueError("Invalid shape array")
+            kind,color,*points = shape
+            if not isinstance(color,str) or not re.fullmatch("#[a-fA-F0-9]{6}",color):
                 raise ValueError("Invalid color")
             if not ((kind in ("rect","ellipse") and len(points)==4) or
                     (kind=="poly" and 6<=len(points)<=60 and len(points)%2==0)):
@@ -532,6 +535,8 @@ def visuals(item):
                 break
             try:
                 pic,credit=get_image(q,used)
+                if pic is None and not getattr(get_image,"blocked",False):
+                    pic,credit=get_image(" ".join(q.split()[:3]),used)
                 if pic is not None and len(credit.encode())<=830:
                     pic.thumbnail((1400,1400))
                     slots[i]=pic
@@ -540,12 +545,19 @@ def visuals(item):
                 print("Visual search:",type(error).__name__)
     if None in slots:
         try:
-            drawings=illustrations(item)
+            for attempt in range(3):
+                try:
+                    drawings=illustrations(item)
+                    break
+                except Exception as exc:
+                    print("Illustration retry:", repr(exc), flush=True)
+                    if attempt == 2:
+                        raise
             for i in range(4):
                 if slots[i] is None:
                     slots[i]=drawings[i]
         except Exception as error:
-            print("Illustrations unavailable:",type(error).__name__)
+            print("Illustrations unavailable:",repr(error))
             return None
     # Compare actual subject images at low resolution, excluding overlays.
     from PIL import ImageChops,ImageStat
@@ -608,7 +620,7 @@ async def create_voice(text, filename):
     key = os.environ["GEMINI_API_KEY"].strip()
     prompt = ("Speak exactly the narration below, like a friendly Telugu YouTube creator. "
               "Natural Telugu-English code switching, clear pronunciation, relaxed but engaging pace, "
-              "natural pauses, no extra words or greetings. Start immediately.\n" + text)
+              "natural pauses, no extra words or greetings. Maintain the same speaker, pitch, accent, energy and pace throughout, including the final subscribe line. Pause briefly between sentences. Start immediately.\n" + text)
     payload = {"contents": [{"parts": [{"text": prompt}]}],
                "generationConfig": {"responseModalities": ["AUDIO"],
                "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": VOICE}}}}}
@@ -637,8 +649,33 @@ async def create_voice(text, filename):
     raise RuntimeError("Puck voice unavailable; no robotic fallback or upload")
 
 
+def split_narration(source, scenes, kind):
+    import wave
+    total = duration(source)
+    weights = [max(1, len(x.split())) for x in scenes]
+    log = subprocess.run(["ffmpeg", "-i", source, "-af", "silencedetect=noise=-35dB:d=0.13", "-f", "null", "-"], capture_output=True, text=True, check=True).stderr
+    starts = re.findall(r"silence_start: ([0-9.]+)", log)
+    ends = re.findall(r"silence_end: ([0-9.]+)", log)
+    gaps = [(float(a)+float(b))/2 for a,b in zip(starts,ends) if float(b)>float(a)]
+    cuts = [0.0]
+    for i in range(1,len(scenes)):
+        target = total * sum(weights[:i])/sum(weights)
+        candidates = [g for g in gaps if cuts[-1]+0.5 < g < total-0.5 and abs(g-target)<min(1.8,total/len(scenes)*0.4)]
+        cut = min(candidates,key=lambda g:abs(g-target)) if candidates else target
+        cuts.append(max(cuts[-1]+0.1, min(cut,total-0.1*(len(scenes)-i))))
+    cuts.append(total)
+    with wave.open(source,"rb") as src:
+        params=src.getparams(); rate=src.getframerate(); count=src.getnframes()
+        for i in range(len(scenes)):
+            start=min(count,round(cuts[i]*rate)); end=min(count,round(cuts[i+1]*rate))
+            src.setpos(start)
+            with wave.open(f"{kind}_{i}.wav","wb") as dst:
+                dst.setparams(params); dst.writeframes(src.readframes(end-start))
+
 async def render(item, scenes, photos, kind, w, h):
     files = []
+    await create_voice("\n".join(scenes), f"{kind}_full.wav")
+    split_narration(f"{kind}_full.wav", scenes, kind)
 
     for index, narration in enumerate(scenes):
         print(
@@ -649,7 +686,6 @@ async def render(item, scenes, photos, kind, w, h):
         audio = f"{kind}_{index}.wav"
         video = f"{kind}_{index}.mp4"
 
-        await create_voice(narration, audio)
 
         voice_seconds = duration(audio)
         lead = LEAD_IN if index == 0 else 0.12
@@ -735,17 +771,11 @@ async def main():
         if p.wait():
             raise RuntimeError("Preview failed")
         return
-    try:
-        item = choose_topic(history)
-        result = visuals(item)
-    except Exception as exc:
-        print("Remote generation unavailable",type(exc).__name__,flush=True)
-        result = None
+    item = choose_topic(history)
+    result = visuals(item)
     if result is None:
-        item, photos, credits = backup(history)
-        print("Using original offline animation",flush=True)
-    else:
-        photos, credits = result
+        raise RuntimeError("Scene visuals unavailable; no placeholder video will be uploaded")
+    photos, credits = result
     print("Selected category",item.get("_category"),flush=True)
     print("Selected topic",item["topic"],flush=True)
     scenes = [item["hook"], *item["facts"], CTA]
