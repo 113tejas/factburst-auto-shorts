@@ -14,7 +14,8 @@ from io import BytesIO
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 import os
-VOICE = os.getenv("FACTBURST_VOICE", "te-IN-ShrutiNeural")
+VOICE = "Puck"
+TTS_MODEL = "gemini-2.5-flash-preview-tts"
 FPS = 24
 LEAD_IN = 0.06
 CTA = "ఇలాంటి facts కోసం subscribe చేయండి."
@@ -82,7 +83,7 @@ def choose_topic(history):
         + "\nReturn JSON: topic, name, hook, facts, visual_topics. "
         "Topic must be an English Wikipedia article title. Name must be short. "
         "Write a compelling curiosity hook and exactly three short facts in natural Telugu-English code-switching. Use English only where it sounds natural; Telugu grammar must sound like everyday conversation. Keep technical terms in English Latin script. Example: Sound మన చెవి వరకు ఎలా travel అవుతుందో తెలుసా? Avoid purely Telugu sentences. "
-        "Keep total narration under 52 words. Use short energetic sentences, simple English and no tongue twisters. Avoid disputed claims and exaggeration. "
+        "Keep total narration under 45 words. Hook must be at most six words and open with the surprising detail, not a generic question. Each fact must be a single short spoken sentence. Each visual query must describe the exact object or action mentioned in its matching sentence; use different subjects or views. Use short energetic sentences, simple English and no tongue twisters. Avoid disputed claims and exaggeration. "
         "Use conversational Telugu with natural English, spell years in spoken Telugu. "
         "visual_topics must contain five English Wikimedia Commons image search phrases, "
         "one for the hook, each of the three facts, and the ending. "
@@ -191,14 +192,16 @@ def font_for(word, size):
     )
 
     path = TELUGU_FONT if telugu else ENGLISH_FONT
-    return ImageFont.truetype(path, size)
+    return ImageFont.truetype(path, size, layout_engine=ImageFont.Layout.RAQM)
 
 
 def script_runs(word):
-    return re.findall(r"[\\u0c00-\\u0c7f\\u200c\\u200d]+|[^\\u0c00-\\u0c7f\\u200c\\u200d]+", word)
+    return re.findall(r"[\u0c00-\u0c7f\u200c\u200d]+|[^\u0c00-\u0c7f\u200c\u200d]+", word)
 
 def draw_text(draw, value, width, top, height, size):
     words = value.split()
+    if not words:
+        return
 
     for current_size in range(size, 13, -2):
         lines = []
@@ -210,7 +213,7 @@ def draw_text(draw, value, width, top, height, size):
             font = font_for(word, current_size)
             length = sum(draw.textlength(part, font=font_for(part, current_size)) for part in script_runs(word))
 
-            if line and line_width + gap + length > width - 110:
+            if line and line_width + length > width - 70:
                 lines.append(line)
                 line = []
                 line_width = 0
@@ -227,7 +230,7 @@ def draw_text(draw, value, width, top, height, size):
             continue
 
         if any(
-            length > width - 110
+            length > width - 70
             for line in lines
             for _, _, length in line
         ):
@@ -336,13 +339,20 @@ def backup(history):
     if topic.casefold() in {str(x).strip().casefold() for x in history}:
         raise RuntimeError("Category backup already used; retry remote generation instead of repeating.")
     photos=[]
+    used=set()
+    credits=[]
     for label in labels:
+        pic, credit = (None, None)
+        if not any(x in CATEGORIES[idx].lower() for x in ("hygiene", "wellbeing")) and not getattr(get_image,"blocked",False):
+            pic, credit = get_image(topic + " " + label, used)
+        if pic is not None and credit and len(credit.encode()) <= 830:
+            pic.thumbnail((1400,1400)); photos.append(pic); credits.append(credit); continue
         im=Image.new("RGB",(640,640),"#201c31")
         d=ImageDraw.Draw(im)
         d.rounded_rectangle((30,100,610,540),32,outline="#ffcd53",width=5)
         draw_text(d,label,640,100,440,48)
         photos.append(im)
-    return dict(topic=topic,name=name,hook=hook,facts=facts,_category=CATEGORIES[idx]),photos+["end"],[]
+    return dict(topic=topic,name=name,hook=hook,facts=facts,_category=CATEGORIES[idx]),photos+["end"],credits
 
 def diagram(k,t,i):
     im=Image.new("RGBA",(640,640))
@@ -592,30 +602,39 @@ def frame(item, caption, photo, w, h, t, index):
     return bg
 
 async def create_voice(text, filename):
-    import edge_tts
-    text = re.sub(r"(?i)(Voyager|వాయేజర్|వోయేజర్)\s*[-–]?\s*1\b", "వాయేజర్ వన్", text)
-    text = re.sub(r"(?<!\d)1977(?!\d)", "పంతొమ్మిది వందల డెబ్బై ఏడు", text)
-    text = re.sub(r"(?i)\bNASA\b", "నాసా", text)
-    for word, spoken in {"pressure":"ప్రెషర్", "diaphragm":"డయాఫ్రామ్", "vibrate":"వైబ్రేట్", "particles":"పార్టికల్స్"}.items():
-        text = re.sub(r"\b" + word + r"\b", spoken, text, flags=re.I)
+    import base64
+    import wave
+    import urllib.error
+    key = os.environ["GEMINI_API_KEY"].strip()
+    prompt = ("Speak exactly the narration below, like a friendly Telugu YouTube creator. "
+              "Natural Telugu-English code switching, clear pronunciation, relaxed but engaging pace, "
+              "natural pauses, no extra words or greetings. Start immediately.\n" + text)
+    payload = {"contents": [{"parts": [{"text": prompt}]}],
+               "generationConfig": {"responseModalities": ["AUDIO"],
+               "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": VOICE}}}}}
+    url = "https://generativelanguage.googleapis.com/v1beta/models/" + TTS_MODEL + ":generateContent"
     for attempt in range(4):
         try:
-            await asyncio.wait_for(
-                edge_tts.Communicate(
-                    text, VOICE, rate="+0%", pitch="+0Hz"
-                ).save(filename),
-                timeout=90
-            )
-
-            if Path(filename).stat().st_size > 1000:
-                return
-
-        except Exception as error:
-            print("Voice retry:", type(error).__name__)
-
-        await asyncio.sleep(3 * (attempt + 1))
-
-    raise RuntimeError("Voice generation failed")
+            req = urllib.request.Request(url, data=json.dumps(payload).encode(),
+                headers={"x-goog-api-key": key, "Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=120) as response:
+                result = json.load(response)
+            part = next(p["inlineData"] for p in result["candidates"][0]["content"]["parts"] if "inlineData" in p)
+            pcm = base64.b64decode(part["data"])
+            if len(pcm) < 1000 or len(pcm) % 2:
+                raise ValueError("Invalid PCM audio")
+            with wave.open(filename, "wb") as f:
+                f.setnchannels(1); f.setsampwidth(2); f.setframerate(24000); f.writeframes(pcm)
+            return
+        except urllib.error.HTTPError as e:
+            print("Gemini voice HTTP", e.code, flush=True)
+            if e.code not in (429, 500, 502, 503, 504):
+                raise
+        except (TimeoutError, urllib.error.URLError) as e:
+            print("Voice retry", type(e).__name__, flush=True)
+        if attempt < 3:
+            await asyncio.sleep(15 * (attempt + 1))
+    raise RuntimeError("Puck voice unavailable; no robotic fallback or upload")
 
 
 async def render(item, scenes, photos, kind, w, h):
@@ -627,7 +646,7 @@ async def render(item, scenes, photos, kind, w, h):
             flush=True
         )
 
-        audio = f"{kind}_{index}.mp3"
+        audio = f"{kind}_{index}.wav"
         video = f"{kind}_{index}.mp4"
 
         await create_voice(narration, audio)
@@ -663,10 +682,7 @@ async def render(item, scenes, photos, kind, w, h):
             for n in range(math.ceil(seconds * FPS)):
                 t = n / FPS
 
-                part = min(
-                    len(captions)-1,
-                    int(max(0, t-lead) / voice_seconds * len(words)) // 5
-                )
+                part = 0
 
                 picture = frame(
                         item, captions[part],
