@@ -1,3 +1,4 @@
+
 name: Gemini Natural Voice Test
 
 on:
@@ -17,7 +18,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install Gemini SDK
-        run: pip install google-genai
+        run: pip install --upgrade google-genai
 
       - name: Generate voice samples
         env:
@@ -31,52 +32,71 @@ jobs:
           from google.genai import types
 
           client = genai.Client(
-              api_key=os.environ["GEMINI_API_KEY"]
+              api_key=os.environ["GEMINI_API_KEY"],
+              http_options=types.HttpOptions(
+                  api_version="v1beta"
+              )
           )
 
           Path("voice_samples").mkdir(exist_ok=True)
 
           script = """
           Speak like a natural Telugu YouTube creator.
-          Use a friendly, curious, conversational tone.
+          Use a friendly, expressive, conversational tone.
           Pronounce Telugu and English naturally.
-          Avoid robotic delivery and dramatic pauses.
+          Avoid robotic delivery.
+          Use natural pauses and curiosity.
           Speak only the following narration:
 
-          తిరుమలలో స్వామివారి దర్శనం కోసం
-          రోజూ వేల మంది వస్తారు కదా!
-          మరి తిరుమల ఆలయం సముద్ర మట్టానికి
-          ఎంత ఎత్తులో ఉందో మీకు తెలుసా?
+          తిరుమలకి మనం చాలాసార్లు వెళ్లుంటాం కదా!
+          కానీ తిరుమల ఆలయం సముద్ర మట్టానికి
+          ఎంత ఎత్తులో ఉందో తెలుసా?
           దాదాపు తొమ్మిది వందల మీటర్ల ఎత్తులో ఉంది.
+          ఇలాంటి interesting facts కోసం
+          FactBurst Daily ని subscribe చేయండి.
           """
 
-          for voice in ["Kore", "Aoede", "Puck"]:
-              print(f"Generating {voice}...", flush=True)
+          success = 0
 
-              response = client.models.generate_content(
-                  model="gemini-2.5-flash-preview-tts",
-                  contents=script,
-                  config=types.GenerateContentConfig(
-                      response_modalities=["AUDIO"],
-                      speech_config=types.SpeechConfig(
-                          voice_config=types.VoiceConfig(
-                              prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                                  voice_name=voice
+          for voice in ["Kore", "Aoede", "Puck"]:
+              try:
+                  print(f"Generating {voice}...", flush=True)
+
+                  response = client.models.generate_content(
+                      model="gemini-2.5-flash-preview-tts",
+                      contents=script,
+                      config=types.GenerateContentConfig(
+                          response_modalities=["AUDIO"],
+                          speech_config=types.SpeechConfig(
+                              voice_config=types.VoiceConfig(
+                                  prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                                      voice_name=voice
+                                  )
                               )
                           )
                       )
                   )
-              )
 
-              audio = response.candidates[0].content.parts[0].inline_data.data
+                  audio = next(
+                      part.inline_data.data
+                      for part in response.candidates[0].content.parts
+                      if part.inline_data and part.inline_data.data
+                  )
 
-              with wave.open(f"voice_samples/{voice}.wav", "wb") as f:
-                  f.setnchannels(1)
-                  f.setsampwidth(2)
-                  f.setframerate(24000)
-                  f.writeframes(audio)
+                  with wave.open(f"voice_samples/{voice}.wav", "wb") as f:
+                      f.setnchannels(1)
+                      f.setsampwidth(2)
+                      f.setframerate(24000)
+                      f.writeframes(audio)
 
-              print(f"{voice} completed")
+                  success += 1
+                  print(f"{voice} completed")
+
+              except Exception as e:
+                  print(f"{voice} failed: {e}")
+
+          if success == 0:
+              raise RuntimeError("All voice samples failed")
           PY
 
       - name: Upload voice samples
