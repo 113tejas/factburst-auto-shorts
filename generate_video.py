@@ -14,9 +14,9 @@ from io import BytesIO
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 VOICE = "te-IN-MohanNeural"
-FPS = 16
-LEAD_IN = 0.5
-CTA = "More quick facts కోసం FactBurst Daily ని subscribe చేయండి."
+FPS = 24
+LEAD_IN = 0.06
+CTA = "ఇలాంటి facts కోసం subscribe చేయండి!"
 
 IST = timezone(timedelta(hours=5, minutes=30))
 TODAY = datetime.now(IST).date()
@@ -76,12 +76,12 @@ def choose_topic(history):
         "For health use simple nonclinical awareness with no medical claims, diagnosis or treatments. "
         "No gore, no explicit imagery, no weapons or operational details. "
         "Use familiar spoken Telugu mixed with English, no digits in speech. "
-        "Name under 28 characters. Start with a brief curiosity question. Avoid: "
+        "Name under 28 characters. Start with a specific surprising contrast or curiosity question, maximum eight words. No greeting or introduction. Avoid: "
         + json.dumps(history, ensure_ascii=False)
         + "\nReturn JSON: topic, name, hook, facts, visual_topics. "
         "Topic must be an English Wikipedia article title. Name must be short. "
         "Write a compelling curiosity hook and exactly three short facts in natural Telugu-English code-switching. Every sentence must contain meaningful English words and Telugu grammar. Keep technical terms in English Latin script. Example: Sound మన చెవి వరకు ఎలా travel అవుతుందో తెలుసా? Avoid purely Telugu sentences. "
-        "Keep total narration under 52 words. Use short energetic sentences, simple English and no tongue twisters. Avoid disputed claims and exaggeration. "
+        "Make the three facts a connected story: setup, mechanism, then satisfying answer to the hook. Reveal the answer only in the third fact without withholding essential context. Keep total narration under 42 words. Use short energetic sentences, simple English and no tongue twisters. Avoid disputed claims and exaggeration. "
         "Use conversational Telugu with natural English, spell years in spoken Telugu. "
         "visual_topics must contain five English Wikimedia Commons image search phrases, "
         "one for the hook, each of the three facts, and the ending. "
@@ -110,7 +110,7 @@ def choose_topic(history):
             speech=" ".join([item["hook"],*facts])
             if any(not re.search(r"[A-Za-z]{2,}", line) or not re.search("[ఀ-౿]", line) for line in [item["hook"], *facts]):
                 raise ValueError("Expected mixed Telugu-English in every scene")
-            if len(speech.split())>58 or not re.search("[ఀ-౿]",speech) or any(x in speech for x in "<>"):
+            if len(speech.split())>48 or not re.search("[ఀ-౿]",speech) or any(x in speech for x in "<>"):
                 raise ValueError("Invalid narration")
             item.update(_category=category,_model=model)
             print("New topic generated successfully", flush=True)
@@ -570,7 +570,7 @@ def frame(item, caption, photo, w, h, t, index):
         art=diagram(photo[0],t,photo[1])
     else:
         art=painted(photo,t)
-    scale=1+.075*math.sin(2.2*t+index)+.045*(int(t/1.5)%2)
+    scale=1+.065*math.sin(2.6*t+index)+.025*math.sin(4.2*t)
     pic=ImageOps.contain(art,(int(666*scale),int(660*scale)),Image.Resampling.BILINEAR)
     xy=((w-pic.width)//2+int(13*math.sin(t*1.9)),555-pic.height//2+int(11*math.cos(2*t)))
     bg.paste(pic,xy,pic if pic.mode=="RGBA" else None)
@@ -593,7 +593,7 @@ async def create_voice(text, filename):
         try:
             await asyncio.wait_for(
                 edge_tts.Communicate(
-                    text, VOICE, rate="-5%", pitch="+0Hz"
+                    text, VOICE, rate="+5%", pitch="+0Hz"
                 ).save(filename),
                 timeout=90
             )
@@ -624,8 +624,8 @@ async def render(item, scenes, photos, kind, w, h):
         await create_voice(narration, audio)
 
         voice_seconds = duration(audio)
-        lead = LEAD_IN if index == 0 else 0.12
-        seconds = math.ceil((lead + voice_seconds + (0.55 if narration.rstrip().endswith("?") else 0.30)) * FPS) / FPS
+        lead = LEAD_IN if index == 0 else 0.04
+        seconds = math.ceil((lead + voice_seconds + (0.20 if narration.rstrip().endswith("?") else 0.12)) * FPS) / FPS
 
         words = narration.split()
 
