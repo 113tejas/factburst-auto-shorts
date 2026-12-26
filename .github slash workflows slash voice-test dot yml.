@@ -1,0 +1,87 @@
+name: Gemini Natural Voice Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  voice-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Gemini SDK
+        run: pip install google-genai
+
+      - name: Generate voice samples
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python <<'PY'
+          import os
+          import wave
+          from pathlib import Path
+          from google import genai
+          from google.genai import types
+
+          client = genai.Client(
+              api_key=os.environ["GEMINI_API_KEY"]
+          )
+
+          Path("voice_samples").mkdir(exist_ok=True)
+
+          script = """
+          Speak like a natural Telugu YouTube creator.
+          Use a friendly, curious, conversational tone.
+          Pronounce Telugu and English naturally.
+          Avoid robotic delivery and dramatic pauses.
+          Speak only the following narration:
+
+          తిరుమలలో స్వామివారి దర్శనం కోసం
+          రోజూ వేల మంది వస్తారు కదా!
+          మరి తిరుమల ఆలయం సముద్ర మట్టానికి
+          ఎంత ఎత్తులో ఉందో మీకు తెలుసా?
+          దాదాపు తొమ్మిది వందల మీటర్ల ఎత్తులో ఉంది.
+          """
+
+          for voice in ["Kore", "Aoede", "Puck"]:
+              print(f"Generating {voice}...", flush=True)
+
+              response = client.models.generate_content(
+                  model="gemini-2.5-flash-preview-tts",
+                  contents=script,
+                  config=types.GenerateContentConfig(
+                      response_modalities=["AUDIO"],
+                      speech_config=types.SpeechConfig(
+                          voice_config=types.VoiceConfig(
+                              prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                                  voice_name=voice
+                              )
+                          )
+                      )
+                  )
+              )
+
+              audio = response.candidates[0].content.parts[0].inline_data.data
+
+              with wave.open(f"voice_samples/{voice}.wav", "wb") as f:
+                  f.setnchannels(1)
+                  f.setsampwidth(2)
+                  f.setframerate(24000)
+                  f.writeframes(audio)
+
+              print(f"{voice} completed")
+          PY
+
+      - name: Upload voice samples
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Natural-Voice-Samples
+          path: voice_samples/
