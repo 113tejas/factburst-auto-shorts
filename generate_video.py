@@ -47,7 +47,7 @@ def load_history():
     return data
 
 
-def choose_topic(history):
+def remote_topic(history):
     import os
     import urllib.error
     used = {str(x).strip().casefold() for x in history}
@@ -77,7 +77,7 @@ def choose_topic(history):
         "Use respectful family friendly content. Separate faith from documented history. "
         "For health use simple nonclinical awareness with no medical claims, diagnosis or treatments. "
         "No gore, no explicit imagery, no weapons or operational details. "
-        "Use familiar spoken Telugu mixed with English, no digits in speech. "
+        "Write Telugu words in Telugu Unicode script, never romanized Telugu. Mix natural English terms in Latin script. No digits in speech. "
         "Name under 28 characters. Start immediately with a surprising specific fact or question; no greeting. Avoid: "
         + json.dumps(history, ensure_ascii=False)
         + "\nReturn JSON: topic, name, hook, facts, visual_topics. "
@@ -91,13 +91,15 @@ def choose_topic(history):
     )
 
     payload = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7}}
-    for model in names:
+    global TEXT_MODELS
+    TEXT_MODELS = names[:6]
+    for model in TEXT_MODELS:
         try:
             print("Trying model:", model, flush=True)
             request = urllib.request.Request(base + model + ":generateContent", data=json.dumps(payload).encode(), headers=headers, method="POST")
             with urllib.request.urlopen(request, timeout=90) as response:
                 result = json.load(response)
-            raw = result["candidates"][0]["content"]["parts"][0]["text"]
+            raw = "".join(p.get("text", "") for p in result["candidates"][0]["content"]["parts"] if not p.get("thought"))
             item = json.loads(raw)
             if not all(isinstance(item.get(k), str) and item[k].strip() for k in ("topic", "name", "hook")):
                 raise ValueError("Invalid topic fields")
@@ -121,7 +123,49 @@ def choose_topic(history):
             print("Gemini HTTP error:", error.code, flush=True)
         except Exception as error:
             print("Gemini generation failed:", repr(error), flush=True)
-    raise RuntimeError("No Gemini model generated a fresh topic; publishing stopped.")
+    raise RuntimeError("No Gemini model generated a fresh topic")
+
+
+
+TEXT_MODELS = []
+BACKUP_QUERIES = [
+ ["Brihadisvara Temple Thanjavur exterior", "Rajaraja Chola sculpture", "Brihadisvara Temple vimana", "Great Living Chola Temples"],
+ ["menstrual pads packaged", "hand washing soap", "sanitary pad package", "clean water tap"],
+ ["octopus underwater", "octopus gills anatomy", "octopus circulatory system diagram", "octopus hemocyanin illustration"],
+ ["Indian Army flood rescue", "Indian Army disaster relief", "flood evacuation rescue boat India", "India flood relief supplies"],
+ ["man thoughtful portrait", "friends talking together", "two people conversation", "counseling conversation"],
+ ["Indian diya oil lamp", "diya festival lamps", "lit oil lamp flame", "traditional Indian oil lamps"],
+ ["QR code", "QR code damaged", "QR code error correction diagram", "QR code scanning smartphone"],
+ ["woman thoughtful portrait", "woman conversation", "hand stop gesture", "friends talking together"],
+ ["mangrove forest", "mangrove coastal habitat", "mangrove aerial roots", "mangrove wildlife"],
+ ["Venus planet NASA", "Venus rotation diagram", "Venus planet atmosphere", "Venus orbit Sun diagram"]]
+
+def fallback_topic(history):
+    used = {str(x).strip().casefold() for x in history}
+    start = len(history) % len(CATEGORIES)
+    for offset in range(len(CATEGORIES)):
+        idx = (start + offset) % len(CATEGORIES)
+        topic,name,hook,facts,_ = CATEGORY_BACKUPS[idx]
+        if topic.casefold() not in used:
+            return dict(topic=topic,name=name,hook=hook,facts=facts,
+                visual_topics=BACKUP_QUERIES[idx]+[BACKUP_QUERIES[idx][0]],
+                _category=CATEGORIES[idx],_model=TEXT_MODELS[0] if TEXT_MODELS else "models/gemini-flash-lite-latest",_backup=True)
+    for idx,(topic,name,hook,facts) in enumerate(BACKUPS):
+        if topic.casefold() not in used:
+            return dict(topic=topic,name=name,hook=hook,facts=facts,_category="science",_diagram=idx,_backup=True)
+    raise RuntimeError("All unused backup scripts exhausted")
+
+def choose_topic(history):
+    import time
+    for attempt in range(2):
+        try:
+            return remote_topic(history)
+        except Exception as exc:
+            print("Topic generation retry:",repr(exc),flush=True)
+            if attempt == 0:
+                time.sleep(15)
+    print("Using unused backup Telugu-English script",flush=True)
+    return fallback_topic(history)
 
 
 def get_image(query, used):
@@ -527,6 +571,8 @@ def diagram(k,t,i):
     return im
 
 def visuals(item):
+    if "_diagram" in item:
+        return [(item["_diagram"],i) for i in range(4)]+["end"],[]
     slots=[None]*4
     credits,used=[],set()
     if not any(s in item.get("_category","").lower() for s in ("hygiene","wellbeing","health")):
@@ -773,6 +819,14 @@ async def main():
         return
     item = choose_topic(history)
     result = visuals(item)
+    if result is None:
+        # Try a fresh original animated science explainer, never a text placeholder.
+        used = {str(x).strip().casefold() for x in history}
+        for idx,(topic,name,hook,facts) in enumerate(BACKUPS):
+            if topic.casefold() not in used:
+                item = dict(topic=topic,name=name,hook=hook,facts=facts,_category="science",_diagram=idx)
+                result = visuals(item)
+                break
     if result is None:
         raise RuntimeError("Scene visuals unavailable; no placeholder video will be uploaded")
     photos, credits = result
