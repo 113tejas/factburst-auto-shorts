@@ -67,7 +67,7 @@ def choose_topic(history):
         if not token:
             break
     names = [m["name"] for m in models if "generateContent" in m.get("supportedGenerationMethods", []) and "gemini" in m["name"] and "flash" in m["name"] and not any(x in m["name"] for x in ("tts", "image", "audio", "live", "robotics", "preview", "experimental", "exp-"))]
-    names.sort(key=lambda n: ("lite" not in n, n), reverse=False)
+    names.sort(key=lambda n: (not n.endswith("flash-lite-latest"), "2.5" in n, "lite" not in n, n))
     if not names:
         raise RuntimeError("No compatible Gemini Flash text model found")
     category = CATEGORIES[len(history)%len(CATEGORIES)]
@@ -82,7 +82,7 @@ def choose_topic(history):
         + json.dumps(history, ensure_ascii=False)
         + "\nReturn JSON: topic, name, hook, facts, visual_topics. "
         "Topic must be an English Wikipedia article title. Name must be short. "
-        "Write a compelling curiosity hook and exactly three short facts in natural Telugu-English code-switching. Use English only where it sounds natural; Telugu grammar must sound like everyday conversation. Keep technical terms in English Latin script. Example: Sound మన చెవి వరకు ఎలా travel అవుతుందో తెలుసా? Avoid purely Telugu sentences. "
+        "Write a compelling curiosity hook and exactly three short facts in natural Telugu-English code-switching. Use English only where it sounds natural; Telugu grammar must sound like everyday conversation. Keep technical terms in English Latin script. Example: Sound మన చెవి వరకు ఎలా travel అవుతుందో తెలుసా? Individual sentences may be entirely Telugu or English; keep the overall narration predominantly Telugu with natural English terms. "
         "Keep total narration under 45 words. Hook must be at most six words and open with the surprising detail, not a generic question. Each fact must be a single short spoken sentence. Each visual query must describe the exact object or action mentioned in its matching sentence; use different subjects or views. Use short energetic sentences, simple English and no tongue twisters. Avoid disputed claims and exaggeration. "
         "Use conversational Telugu with natural English, spell years in spoken Telugu. "
         "visual_topics must contain five English Wikimedia Commons image search phrases, "
@@ -91,7 +91,7 @@ def choose_topic(history):
     )
 
     payload = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7}}
-    for model in names[:5]:
+    for model in names:
         try:
             print("Trying model:", model, flush=True)
             request = urllib.request.Request(base + model + ":generateContent", data=json.dumps(payload).encode(), headers=headers, method="POST")
@@ -110,8 +110,8 @@ def choose_topic(history):
             if not isinstance(queries, list) or len(queries) != 5 or not all(isinstance(q, str) and q.strip() for q in queries):
                 raise ValueError("Missing visual queries")
             speech=" ".join([item["hook"],*facts])
-            if any(not re.search("[ఀ-౿]", line) for line in [item["hook"], *facts]):
-                raise ValueError("Expected mixed Telugu-English in every scene")
+            if not re.search("[ఀ-౿]", speech):
+                raise ValueError("Expected Telugu in the overall narration")
             if len(speech.split())>58 or not re.search("[ఀ-౿]",speech) or any(x in speech for x in "<>"):
                 raise ValueError("Invalid narration")
             item.update(_category=category,_model=model)
