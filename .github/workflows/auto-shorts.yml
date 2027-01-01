@@ -23,7 +23,7 @@ jobs:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
 
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 85
 
     env:
       TZ: Asia/Kolkata
@@ -38,7 +38,7 @@ jobs:
       - name: Prevent duplicate daily uploads
         run: |
           if [ "$PUBLISH" = true ] && [ "$(cat last_upload_day.txt 2>/dev/null || true)" = "$(date +%F)" ]; then
-            echo "Today's upload already reserved."
+            echo "Upload already reserved today. Skipped." >> "$GITHUB_STEP_SUMMARY"
             echo "SKIP=true" >> "$GITHUB_ENV"
           fi
 
@@ -50,17 +50,14 @@ jobs:
           python3 -m venv .venv
           .venv/bin/pip install edge-tts Pillow google-api-python-client google-auth
 
-      - name: Generate YouTube Short
+
+      - name: Generate and validate Short (up to 3 attempts)
         if: env.SKIP != 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          .venv/bin/python generate_video.py
-
-      - name: Validate Short
-        if: env.SKIP != 'true'
-        run: |
-          .venv/bin/python - <<'PY'
+          set -eu
+          cat > "$RUNNER_TEMP/check.py" <<'PY'
           import subprocess
           import json
           from pathlib import Path
@@ -81,10 +78,29 @@ jobs:
           assert any(s["codec_type"] == "audio" for s in data["streams"]), "Missing audio"
 
           print("Short validation successful")
+          assert Path('video_metadata.json').is_file()
+          meta = json.loads(Path('video_metadata.json').read_text(encoding='utf-8'))
+          assert meta['title'].strip() and isinstance(meta['description'], str)
+          assert isinstance(json.loads(Path('topic_history.json').read_text(encoding='utf-8')), list)
           PY
+          for attempt in 1 2 3; do
+            echo "Generation attempt $attempt of 3"
+            git restore --source=HEAD -- topic_history.json
+            rm -f short.mp4 video_metadata.json
+            if timeout -k 15s 18m .venv/bin/python generate_video.py &&
+               .venv/bin/python "$RUNNER_TEMP/check.py"; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              echo "::error::No valid Short after three attempts. Date remains free."
+              exit 1
+            fi
+            sleep "$((attempt * 60))"
+          done
 
       - name: Save video preview
         if: env.SKIP != 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: FactBurst-Short-preview
@@ -93,21 +109,124 @@ jobs:
             short.mp4
             video_metadata.json
 
-      - name: Reserve daily upload
-        if: env.SKIP != 'true' && env.PUBLISH == 'true'
-        run: |
-          date +%F > last_upload_day.txt
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git add topic_history.json last_upload_day.txt
-          git commit -m "Record daily FactBurst topic and upload date"
-          git push
-
       - name: Upload Short to YouTube
         if: env.SKIP != 'true' && env.PUBLISH == 'true'
         env:
           YOUTUBE_AUTH_JSON: ${{ secrets.YOUTUBE_OAUTH_JSON }}
         run: |
-          .venv/bin/python upload_youtube.py short.mp4
+          .venv/bin/python - <<'PY'
+          import os
+          import subprocess, time
+          from datetime import date
+          from googleapiclient.errors import HttpError
+          from google.auth.exceptions import TransportError
+          import json
+          from pathlib import Path
+
+          from google.oauth2.credentials import Credentials
+          from google.auth.transport.requests import Request
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaFileUpload
+
+
+          def main():
+              video = Path("short.mp4")
+
+              if not video.is_file():
+                  raise FileNotFoundError(video)
+
+              metadata = json.loads(
+                  Path("video_metadata.json").read_text(encoding="utf-8")
+              )
+
+              credentials = Credentials.from_authorized_user_info(
+                  json.loads(os.environ["YOUTUBE_AUTH_JSON"])
+              )
+
+              for attempt in range(3):
+                  try:
+                      credentials.refresh(Request())
+                      break
+                  except (TransportError, OSError):
+                      if attempt == 2:
+                          raise
+                      time.sleep(10 * (attempt + 1))
+
+              youtube = build(
+                  "youtube", "v3", credentials=credentials
+              )
+
+              suffix = " #Shorts"
+              title = metadata["title"].strip()
+              if not title.endswith(suffix):
+                  title = title[:100 - len(suffix)] + suffix
+
+              body = {
+                  "snippet": {
+                      "title": title[:100],
+                      "description": metadata["description"][:5000],
+                      "categoryId": "27",
+                      "defaultLanguage": "te"
+                  },
+                  "status": {
+                      "privacyStatus": "public",
+                      "selfDeclaredMadeForKids": False
+                  }
+              }
+
+              request = youtube.videos().insert(
+                  part="snippet,status",
+                  body=body,
+                  media_body=MediaFileUpload(
+                      str(video),
+                      mimetype="video/mp4",
+                      chunksize=8388608, resumable=True
+                  )
+              )
+
+              # Reserve only after authentication. Never start a second insert after
+              # an ambiguous response, even if another run is queued.
+              day = date.today().isoformat()
+              record = Path("last_upload_day.txt")
+              if record.exists() and record.read_text().strip() == day:
+                  raise SystemExit("Already reserved")
+              record.write_text(day + chr(10))
+              def git(*args):
+                  subprocess.run(["git", *args], check=True)
+              git("config", "user.name", "github-actions[bot]")
+              git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
+              git("add", "--", "topic_history.json", "last_upload_day.txt")
+              git("commit", "-m", "Reserve FactBurst Short for " + day)
+              git("push")
+
+              response = None
+              retries = 0
+              while response is None:
+                  try:
+                      _, response = request.next_chunk(num_retries=0)
+                  except (HttpError, OSError, TransportError) as exc:
+                      if isinstance(exc, HttpError) and exc.resp.status not in (408, 429, 500, 502, 503, 504):
+                          raise SystemExit("YouTube upload rejected, HTTP " + str(exc.resp.status)) from None
+                      if retries >= 3:
+                          raise SystemExit("Upload uncertain. Check Studio before retrying.") from None
+                      retries += 1
+                      print("Retrying the same resumable upload", retries)
+                      time.sleep(15 * retries)
+
+              video_id = response["id"]
+              visibility = response.get("status", {}).get("privacyStatus")
+
+              print(f"Video: https://youtu.be/{video_id}")
+              print(f"Visibility: {visibility}")
+
+              if visibility != "public":
+                  raise RuntimeError("Check visibility in YouTube Studio.")
+
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                  print(f"Public Short: https://youtu.be/{video_id}", file=summary)
+              print("Short uploaded successfully!")
+
+
+          if __name__ == "__main__":
+              main()
+          PY
